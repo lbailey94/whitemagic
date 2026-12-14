@@ -42,9 +42,9 @@ wm ingest --file notes.jsonl --default-source notes:stream   # JSONL stream ('-'
 # folder/document harvesting is the MCP `memory.ingest` tool (dry-run-first, redacts by default)
 ```
 
-The v9-only commands (`doctor`, `connect`, `setup`, `quickstart`,
-`update`, `seal`, `verify`, `trust`, `anchor`) belong to the `wm9`
-binary line; `wm backup`, `wm restore`, `wm wiki`, and `wm verify-receipt` are natively supported in `wm 11.3.0`. Gen3 `grimoire --plan` reports client config targets
+The v9-only commands (`connect`, `quickstart`, `update`, `seal`, `verify`,
+`trust`, `anchor`) belong to the `wm9` binary line; `wm doctor`, `wm setup`,
+`wm backup`, `wm restore`, `wm wiki`, and `wm verify-receipt` are natively supported in `wm 11.3.0`. Gen3 `grimoire --plan` reports client config targets
 without writing them; add the `serve` command shown below to the client config.
 Building from source instead: `cargo build --release` in this repository, then install `target/release/wm` onto your `PATH`.
 

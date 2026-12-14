@@ -1,9 +1,9 @@
 # WhiteMagic Gen3 — Sovereign Logoglyphic Sutras & Taoist Mudras Guide
-## The Zero-Allocation Fast-Path Codex for Autonomous Agents (v10.4)
+## The Zero-Allocation Fast-Path Codex for Autonomous Agents (v11.3)
 
 > **Document Class:** Agent Specification & Standard Operating Procedures  
 > **Target Runtimes:** Antigravity · Claude Code · Opencode · P2P Swarm Nodes  
-> **Substrate:** `wm-gen3-core` · `wm-gen3-harness` (`wm3`)  
+> **Substrate:** `wm-gen3-core` · `wm-gen3-harness` (`wm`)  
 > **Performance Guarantee:** Zero heap allocation in hot paths (`StackCodon`), sub-40 µs parse latency, 6.90 µs System 0 triage.
 
 ---
@@ -131,17 +131,17 @@ WhiteMagic Gen3 maps the 64 King Wen Hexagrams directly to macro-actions:
 * An agent can query, inspect, mutate, and cast hexagrams via CLI:
   ```bash
   # List all 64 hexagrams
-  wm3 sutra hexagram list
+  wm sutra hexagram list
 
   # Inspect a specific hexagram by number, Chinese name, or pinyin
-  wm3 sutra hexagram 63
-  wm3 sutra hexagram 既济
-  wm3 sutra hexagram qian
+  wm sutra hexagram 63
+  wm sutra hexagram 既济
+  wm sutra hexagram qian
 
   # Mutate changing line 1..6 and see the transformed hexagram
-  wm3 sutra hexagram 1 --mutate-line 1
+  wm sutra hexagram 1 --mutate-line 1
   ```
-* Any hexagram name or ID passed to `wm3 sutra cast` or MCP `sutra_cast` is parsed automatically as a compound sutra.
+* Any hexagram name or ID passed to `wm sutra cast` or MCP `sutra_cast` is parsed automatically as a compound sutra.
 
 ---
 
@@ -179,14 +179,14 @@ The **Tripartite Cognitive Router** applies Buddhist **Catuṣkoṭi** (tetralem
 }
 ```
 
-### Calling from Terminal (`wm3`)
+### Calling from Terminal (`wm`)
 ```bash
 # Direct Cast
-wm3 sutra cast "證 辨 界" --execute
+wm sutra cast "證 辨 界" --execute
 
 # Natural Language Compilation
-wm3 sutra compile "explore and inspect repository dependencies"
+wm sutra compile "explore and inspect repository dependencies"
 
 # Hexagram Macro-Action Inspection
-wm3 sutra hexagram 63 --json
+wm sutra hexagram 63 --json
 ```

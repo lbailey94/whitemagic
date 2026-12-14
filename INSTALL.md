@@ -18,8 +18,10 @@ cargo build --release
 target/release/wm --version
 ```
 
-The build is small (six-crate workspace, no native system libraries). Keep the
+The build is small (seven-crate workspace, no native system libraries). Keep the
 target directory on an SSD for faster iteration.
+
+> **Note:** PyPI `whitemagic` (`26.0.4`) is retired Gen-1 Python (not Gen3 Rust).
 
 ## 2. Store
 

@@ -9,7 +9,7 @@ Related documents: [`INDEX.md`](INDEX.md) (map of `docs/`),
 (constitutional contract), [`../INSTALL.md`](../INSTALL.md) (install paths),
 [`SELFTEST_AND_HOST_HEALTH.md`](SELFTEST_AND_HOST_HEALTH.md) (`wm selftest`).
 
-## 1. Workspace layout (6 crates)
+## 1. Workspace layout (7 crates)
 
 The workspace root is `Cargo.toml`; the whole workspace shares one version
 (`[workspace.package] version`). There is no root library crate — `wm` is a
@@ -23,6 +23,7 @@ binary inside the harness crate.
 | `crates/wm-gen3-systemone` | Optional System One typed-decision organ (wraps the pure-Rust `laya` crate) |
 | `crates/wm-gen3-zeropointfive` | System 0.5 retrieval organ: static-embedding shortlist + deliberator cascade |
 | `crates/wm-gen3-vault` | Tacit continuity vault miner (cold storage / archive indexing) |
+| `crates/wm-sandbox` | Linux Landlock LSM kernel confinement and zero-egress sandbox self-test |
 
 Cargo features that matter:
 
@@ -110,19 +111,18 @@ explains why no code path may silently point at the real WMv9 tree.
 - **Compatibility**: `wm census`, `wm migrate`/`migrate-all`, `wm quarantine`
   read legacy Gen2 LMDB read-only and write only into a Gen3 target;
   `wm serve --legacy-store <dir>` is a read-only mount.
-- **Honest gaps**: `wm host-guard` has a core policy engine and CLI wiring is
-  still pending (CHANGELOG 10.2.0-alpha.5); the MCP stdio loop is the primary
-  integration surface for agents. There is no authoritative background loop —
-  dream/sweep/sentinel work runs only when explicitly invoked or on transport
-  turns.
+- **Honest gaps**: the MCP stdio loop is the primary integration surface for
+  agents. There is no authoritative background loop — dream/sweep/sentinel work
+  runs only when explicitly invoked or on transport turns.
 
 ## 5. Release process
 
 - `scripts/release.sh <version>` orchestrates: version bump → release commit →
   push → wait for CI green → signed tag → verify channels → site/hub tails.
 - The release tail separates version families: v9 uses the Gen2 `contract
-  --out` path, while v10 captures and validates `contract --json` into
-  `docs/gen3/route-schema-manifest.json`. Gen3 does not write the removed Gen2
+  --out` path, while v10/v11 generate and validate `wm contract --json` into
+  `docs/gen3/route-schema-manifest.json` (generated at release time; not
+  checked into `main`). Gen3 does not write the removed Gen2
   schema or v9 route catalog, and it skips the legacy Gen2 site-count/autopush
   lane. For a Gen3 website refresh, set `WM_SITE_DIR` to the active site
   checkout and run its release-facts checks and rendered preview separately.

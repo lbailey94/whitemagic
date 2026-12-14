@@ -5,8 +5,8 @@
  * `npx whitemagic-mcp serve` is the MCP entrypoint. No dependencies;
  * Node 18+ global fetch.
  *
- * Version contract: package version tracks the release tag (9.1.4 -> v9.1.4).
- * Override the tag with WHITEMAGIC_RELEASE (e.g. "v9").
+ * Version contract: package version tracks the release tag (11.3.0 -> v11.3.0).
+ * Override the tag with WHITEMAGIC_RELEASE (e.g. "v11.3.0").
  *
  * All install failures (network, checksum, cache, unsupported platform)
  * terminate with a one-line human message — never a raw Node stack

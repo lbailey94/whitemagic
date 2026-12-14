@@ -1,10 +1,10 @@
 # Derived embedding-cache and projection-vector policy — updated 2026-10-26
 
 Status: policy for the persistent derived embedding cache (`embed_cache` LMDB database) and
-per-record projection vectors (`embeddings` LMDB database). It resolves the Article 7 boundary
-recorded in `archive/gate9a/GATE_9A_EXTERNAL_EFFECT_BOUNDARIES.md` and errata #3/#57, and supersedes
-the historical Gate 9A Slice 1 projection-intake exclusion following Gate 9C requalification. Both
-databases hold **derived state**, never canonical evidence.
+per-record projection vectors (`embeddings` LMDB database). It resolves the historical Article 7
+external-effect boundary (pre-split Gate 9A record, not checked into this repo) and errata #3/#57,
+and supersedes the historical Gate 9A Slice 1 projection-intake exclusion following Gate 9C
+requalification. Both databases hold **derived state**, never canonical evidence.
 
 ## Classification
 
@@ -30,8 +30,8 @@ databases hold **derived state**, never canonical evidence.
 - Replay and duplicate refusal preserve derived vector/cache state. Ordinary `remember.refusal` audit entries remain permitted.
 - Evil Gana attempt 7: the derived hologram has no handle to the canonical store; runtime test plus
   compile-fail proof (`hologram.rs`, `contract.rs::derived_hologram_index_cannot_mutate_canonical_store`).
-- Article 9: cache/model activity is inventoried in `archive/gate9a/GATE_9A_EXTERNAL_EFFECT_BOUNDARIES.md` with its
-  distinct durability guarantee.
+- Article 9: cache/model activity carries a distinct durability guarantee separate from canonical
+  LMDB transactions (historical Gate 9A external-effect boundary, pre-split archive).
 
 ## Explicit non-claims
 

@@ -1,10 +1,9 @@
 # Security Policy
 
-> NOTE (2026-09-14; platform note updated 2026-10-01 for the macOS x86_64 +
-> Windows x86_64 gates): the support-window policy is decided. Supported
-> releases are the current minor and the previous minor on the install-gated
-> lines (Linux x86-64, Linux arm64, macOS arm64 + x86_64, Windows x86_64).
-> Older minors are archival.
+> NOTE (updated for `v11.3.0`): Supported releases are the current minor
+> and the previous minor on the install-gated lines. Prebuilt `v11.3.0` release
+> assets are published for Linux x86-64, Linux arm64, macOS arm64, macOS
+> x86-64, and Windows x86-64. Older minors are archival.
 
 ## Supported Versions
 
@@ -39,17 +38,16 @@ within 7 days.
 
 ## Security Model
 
-WhiteMagic v9 is a trusted local single-user process. Its security model:
+WhiteMagic Gen3 (`v11.3.0`) is a trusted local single-user process. Its security model:
 
 - **Local-first by default**: all data stays in the local LMDB store; no
   telemetry is sent anywhere by default — the only off-device paths are the
   explicit opt-ins (install funnel, product telemetry) and the optional
   read-only hosted evaluation lane.
-- **Curated tool surface**: the release profile exposes the memory/session
-  workflow; the tool archive surface is opt-in (registered total 237 at the
-  v5.8.0 release gate, 2026-08-20 — a dated figure, not today's exposure;
-  current-build exposure is profile-selected per the Q03 generated manifest,
-  with per-tool dispositions under Q04 audit).
+- **Profile-gated tool surface**: `cyberbrain` is the default lean MCP profile;
+  `full` exposes the extended catalog plus any feature-gated routes compiled in.
+  The running binary's `tools/list` response and `wm contract --json` are the
+  authoritative descriptions of exposed routes.
 - **Destructive confirmation**: 12 destructive tools require an explicit
   `route=` match plus `confirm: true` and are structurally unreachable via
   natural-language routing.
@@ -85,9 +83,8 @@ host-as-identity-blind-spot (2026-07-25), confused-deputy HR demo
 - **Single-user local process.** WhiteMagic has no OAuth / OBO token
   issuance or validation, no SPIFFE workload identity, and no per-user
   scoping. The mesh node key (`WM_MESH_KEY` Ed25519, signed heartbeats)
-  names a *device/node*, never a user. See
-  `docs/S9_SECURITY_BRIEF_2026-09-10.md` for mesh-identity gaps and the
-  pending key-separation ruling.
+  names a *device/node*, never a user. Mesh-identity scoping and key
+  separation remain single-user local node boundaries.
 - **Server enforces, callers assert.** Human approval (`confirm: true`)
   is not authorization: every destructive dispatch is re-checked
   server-side (Dharma/Yama gates, firebreak veto + bulk-scope law,
