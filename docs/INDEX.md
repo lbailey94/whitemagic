@@ -9,6 +9,7 @@ Map of `docs/` for the WhiteMagic Gen3 line. The product contract is in
 |---|---|
 | [`SELFTEST_AND_HOST_HEALTH.md`](SELFTEST_AND_HOST_HEALTH.md) | `wm selftest`: persistence invariants, host-health checks + thresholds, `--strict`/`--json` contracts, guard/CI use |
 | [`INSTALL.md`](../INSTALL.md) | source build, store location, optional model layer, verification |
+| [`OFFLINE_RECOVERY_QUICKSTART.md`](OFFLINE_RECOVERY_QUICKSTART.md) | offline save, recall, backup, and restore walkthrough (`v11.3.0`) |
 | [`STORE_AND_DATA_HYGIENE.md`](STORE_AND_DATA_HYGIENE.md) | store/data layout and disposable-store policy |
 | [`STORE_LAYOUT.md`](STORE_LAYOUT.md) | Gen3 store byte-level map: LMDB DBIs, sidecars, sizes, backup coverage, 32 GiB map policy |
 | [`DEPENDENCY_MANIFEST.md`](DEPENDENCY_MANIFEST.md) | declared dependencies and exceptions |

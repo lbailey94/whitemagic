@@ -153,9 +153,9 @@ wm_demo_store=$(mktemp -d) &&
 
 ### Other channels
 
-These commands are not one release. `npx whitemagic-mcp` follows the npm
-`latest` tag, which is the current open-alpha release (11.3.0).
+These commands are not one release. `npx whitemagic-mcp` follows the npm `latest` tag, which is the current open-alpha release (11.3.0).
 `cargo install whitemagic` and the Docker tag `9` are the Gen2 9.3.4 line.
+PyPI `whitemagic` (`26.0.4`) is retired Gen-1 Python (not Gen3 Rust).
 Docker Hub also publishes a tag for the current release, `11.3.0`.
 
 ```bash
@@ -171,6 +171,8 @@ grew without any website CTA — the memory layer chooses its own doors.
 `wm grimoire --plan --json` prints a machine-readable plan. `wm selftest`
 runs diagnostics against a throwaway store and checks host health. See
 [`docs/SELFTEST_AND_HOST_HEALTH.md`](docs/SELFTEST_AND_HOST_HEALTH.md).
+For a step-by-step offline save, backup, and restore check, see
+[`docs/OFFLINE_RECOVERY_QUICKSTART.md`](docs/OFFLINE_RECOVERY_QUICKSTART.md).
 
 ## Everyday commands
 
@@ -182,14 +184,16 @@ wm recall "query"               # search memories (--limit, --historical, --scop
 wm session list                 # sessions: checkpoint | record | continuity | list
 wm wiki --out ./wiki --limit 128 # export store to Merkle-anchored Holographic Wiki (_index.md)
 wm wave4-benchmark --json       # run Wave-4 Takwin & trace-shrinking benchmark (PEB-23..25)
+wm doctor                       # read-only store, contract, and runtime diagnostics
+wm setup                        # guided local setup and verification
 wm backup ./gen3-backup         # snapshot store + SHA256SUMS manifest (--json)
 wm restore ./gen3-backup        # verify SHA256SUMS and restore to a fresh store (--json)
 wm --store "$HOME/.local/share/whitemagic/gen3" serve --profile cyberbrain
 ```
 
-The v9-only commands (`doctor`, `connect`, `setup`, `quickstart`,
-`update`, `seal`, `verify`, `trust`, `anchor`) belong to the `wm9`
-binary line; `wm backup`, `wm restore`, and `wm verify-receipt` are natively supported in `wm 11.3.0`.
+The v9-only commands (`connect`, `quickstart`, `update`, `seal`, `verify`,
+`trust`, `anchor`) belong to the `wm9` binary line; `wm doctor`, `wm setup`,
+`wm backup`, `wm restore`, and `wm verify-receipt` are natively supported in `wm 11.3.0`.
 
 ## Connect an MCP client
 
