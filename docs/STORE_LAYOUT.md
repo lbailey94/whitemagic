@@ -31,8 +31,8 @@ unknown/older formats refuse to open rather than migrating silently.
 
 **Map size policy.** `store.rs::configured_map_size` reads `WM_MAP_SIZE_GB`;
 the code default is **16 GiB** and the fleet service environment sets
-**`WM_MAP_SIZE_GB=32`** (raised in the 10.2.0-alpha.5 ops wave; confirmed in
-`~/.config/wm10-instances/opencode.env`). The 32 GiB setting is the operating
+**`WM_MAP_SIZE_GB=32`** (raised in the 10.2.0-alpha.5 ops wave; e.g. set in an
+instance env file such as `~/.config/whitemagic/<instance>.env`). The 32 GiB setting is the operating
 policy for managed stores; ad-hoc/local opens that do not set the variable get
 16 GiB. The live main store's `data.mdb` was ~16 GiB on 2026-10-07 — i.e. at or
 near the 16 GiB default ceiling — which is exactly why the managed services run
@@ -84,23 +84,25 @@ The alpha.5 ops wave restored the trust/backup chain for the managed fleet
 with **keep-2** retention (only the two newest archives survive pruning). The
 main store's LMDB map was raised to 32 GiB as part of the same wave. An
 archive-and-verify run was observed in progress on 2026-10-07 under
-`/media/lucas/SD_CARD1/whitemagic-archive/20261007` (`wmdata-live.tar.zst` +
+`<external-archive-root>/whitemagic-archive/YYYYMMDD` (`wmdata-live.tar.zst` +
 `.sha256`, `zstd -t` check). These scripts are fleet assets, not part of this
 repository — treat the CHANGELOG entry as the in-repo reference.
 
 ## 5. Retention today
 
-- LMDB pages are reused by LMDB itself, but there is **no compaction, vacuum,
-  or GC pass** for the store (no `mdb_copy` rewrite, no page reclaim job).
+- LMDB pages are reused by LMDB itself. To reclaim unused pages on a quiesced
+  (stopped) store, use `wm compact [--dry-run] [--yes] [--json]` (rewrites
+  `data.mdb` via compaction; keep writers stopped while compacting).
 - Sidecar JSONLs are append-only; only the journal has a (repair, not prune)
   policy today.
 - The only retention policy in force is the SD **keep-2** archive rotation.
 
 ## 6. Known gaps
 
-1. **No compaction yet.** A long-lived store only grows; the map ceiling is the
-   hard stop. The 16 GiB default has already been reached by the live main
-   store, which is why managed services run at 32 GiB.
+1. **Compaction requires a quiesced store.** Long-lived stores still grow under
+   active writers; stop writers before running `wm compact`, or raise
+   `WM_MAP_SIZE_GB` (the 16 GiB default was previously reached by a live main
+   store, which is why managed services run at 32 GiB).
 2. **Growth is unmeasured.** There is no per-store size metric, no growth rate,
    and no alert before `MDB_MAP_FULL`; sizes above are manual snapshots.
 3. **Full hydration on open** was flagged as a load risk in ops notes; it is

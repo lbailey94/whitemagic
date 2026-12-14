@@ -2,8 +2,8 @@
 
 **Status:** Architecture Specification (WMv10 Pillar 4)  
 **Primary Source:** X Queue `#214` (`@Vtrivedy10`, *"The Newsroom"* pattern; counterpoint `@deeponailabs` latency overhead)  
-**Integration Surfaces:** [wm-cpr-bridge](file:///home/lucas/.local/bin/wm-cpr-bridge), [sangha.py](file:///home/lucas/.local/share/sangha-core/sangha.py) (`http://127.0.0.1:8787`), [wm-tricameral-mcp](file:///home/lucas/.local/bin/wm-tricameral-mcp)  
-**Validators & Tests:** [glass_wake_probe.py](file:///home/lucas/Desktop/front%20burner/repos/WHITEMAGIC/WMv10/benchmarks/pillar4_architecture_probes/glass_wake_probe.py), [test_pillar4_contracts.py](file:///home/lucas/Desktop/front%20burner/repos/WHITEMAGIC/WMv10/benchmarks/pillar4_architecture_probes/test_pillar4_contracts.py)
+**Integration Surfaces:** `wm-cpr-bridge`, `sangha.py` (`http://127.0.0.1:8787`), `wm-tricameral-mcp`  
+**Validators & Tests:** [glass_wake_probe.py](../../../benchmarks/pillar4_architecture_probes/glass_wake_probe.py), [test_pillar4_contracts.py](../../../benchmarks/pillar4_architecture_probes/test_pillar4_contracts.py)
 
 ---
 
@@ -46,7 +46,7 @@ If frontier models served as Reporters on every worker step, explainability woul
 
 ## 3. Concrete Newsroom JSON Schemas
 
-All four Newsroom payloads are enforced by reference validators in [glass_wake_probe.py](file:///home/lucas/Desktop/front%20burner/repos/WHITEMAGIC/WMv10/benchmarks/pillar4_architecture_probes/glass_wake_probe.py) (`validate_reporter_interrogation`, `validate_editor_brief_card`, `validate_decision_diff`, `validate_open_question`).
+All four Newsroom payloads are enforced by reference validators in [glass_wake_probe.py](../../../benchmarks/pillar4_architecture_probes/glass_wake_probe.py) (`validate_reporter_interrogation`, `validate_editor_brief_card`, `validate_decision_diff`, `validate_open_question`).
 
 ### 3.1 `ReporterInterrogation` (`whitemagic.newsroom.reporter_interrogation/1.0`)
 Captures mid-run `$0` S0/S1 interrogation of a worker's artifact and rationale:
@@ -130,6 +130,6 @@ The live human Review UI card rendered on Sangha Whiteboard (`http://127.0.0.1:8
 
 To guarantee every `EditorBriefCard` on `http://127.0.0.1:8787` is cryptographically grounded rather than unverified LLM prose:
 
-1. **Receipt Verification & Translation:** [wm-cpr-bridge](file:///home/lucas/.local/bin/wm-cpr-bridge) (`verify_receipt`, `translate_to_wm_receipt`) verifies `wm-receipt/1.2` (`crystal_sha256`), `wm-confinement-receipt/1.1` (`hmac-sha256`), `mandala-cpr-pointer/0.5`, and `continuity-receipt/0.5` bundles before publishing.
+1. **Receipt Verification & Translation:** `wm-cpr-bridge` (`verify_receipt`, `translate_to_wm_receipt`) verifies `wm-receipt/1.2` (`crystal_sha256`), `wm-confinement-receipt/1.1` (`hmac-sha256`), `mandala-cpr-pointer/0.5`, and `continuity-receipt/0.5` bundles before publishing.
 2. **`<= 600 B` (`<= 150 tok`) Pointer Budget:** `wm-cpr-bridge publish` emits compact pointers (`MAX_POINTER_BYTES = 600`) to `cpr_bridge.jsonl` and Sangha (`sangha post --provenance computed`), keeping the live Editor board crisp while full raw traces reside in `receipts/` and SQLite/DuckDB ETL tables.
-3. **Room & Provenance Hygiene:** Posts carry explicit Sangha metadata (`Type`, `Scope`, `Room`, and `provenance` in `{computed, fetched, recalled, testimony}` per [sangha.py](file:///home/lucas/.local/share/sangha-core/sangha.py)) so operators immediately distinguish verified computed diffs from recalled testimony.
+3. **Room & Provenance Hygiene:** Posts carry explicit Sangha metadata (`Type`, `Scope`, `Room`, and `provenance` in `{computed, fetched, recalled, testimony}` per `sangha.py`) so operators immediately distinguish verified computed diffs from recalled testimony.

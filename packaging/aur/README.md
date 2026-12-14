@@ -7,9 +7,8 @@
 ## First-time account setup (browser-gated, one time)
 
 1. Create an account at <https://aur.archlinux.org/register/>.
-2. Add your SSH public key at <https://aur.archlinux.org/account/> —
-   `~/.ssh/id_ed25519.pub` on this device is already registered with GitHub and
-   can be reused.
+2. Add your SSH public key at <https://aur.archlinux.org/account/> (upload an
+   SSH public key from your workstation, e.g. `~/.ssh/id_ed25519.pub`).
 3. Verify: `ssh aur@aur.archlinux.org help` (lists commands; the account is
    active when it answers).
 

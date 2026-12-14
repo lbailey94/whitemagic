@@ -44,8 +44,8 @@ This policy is enforced socially (this document + receipts) and structurally whe
 
 | Surface | Finding | Disposition |
 |---|---|---|
-| Production code (`crates/`, `scripts/`) | No reference to `/home/lucas/Desktop/WHITEMAGIC`, WMv9 stores, or any absolute real-data path | none required |
-| Test-only model cache defaults | `projection.rs` test module and the `ops.rs` gated-tests helper default the fastembed cache dir to `/home/lucas/Desktop/WHITEMAGIC/WMv9/.fastembed_cache` | Known test-only exception. Those tests are `#[ignore]`d pending 9C. Before re-enabling, set `WM_GEN3_EMBED_CACHE` to a copy or a Gen3-local path; fastembed may write downloads on a cache miss (see errata #57). Not a memory store, but it lives in the real tree — treat as read-only at most. |
+| Production code (`crates/`, `scripts/`) | No reference to `<legacy-wmv9-checkout>`, WMv9 stores, or any absolute real-data path | none required |
+| Test-only model cache defaults | `projection.rs` test module and the `ops.rs` gated-tests helper default the fastembed cache dir to `<legacy-wmv9-checkout>/WMv9/.fastembed_cache` | Known test-only exception. Those tests are `#[ignore]`d pending 9C. Before re-enabling, set `WM_GEN3_EMBED_CACHE` to a copy or a Gen3-local path; fastembed may write downloads on a cache miss (see errata #57). Not a memory store, but it lives in the real tree — treat as read-only at most. |
 | Stores inside the WMgen3 tree | Six v4-era experiment stores under `receipts/impl_*/…/data.mdb` (Sep 18) | Historical artifacts. v5 refuses them by design; do not migrate until 9D. If ever needed, copy to temp and use an explicitly compatible binary. |
 | Harness default store | `wm-gen3 serve` defaults to `./gen3-store` relative to the current directory | Run from a temporary working directory or pass `--store <temp path>`. |
 | Acceptance/experiment runs | All batteries use disposable temp directories or `receipts/` copies; synthetic fixtures only | keep this pattern; record store provenance in the receipt |

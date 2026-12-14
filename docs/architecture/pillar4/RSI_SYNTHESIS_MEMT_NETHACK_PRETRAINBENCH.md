@@ -2,7 +2,7 @@
 
 **Status:** Architecture Specification & Contract Reference (WMv10 Pillar 4)  
 **Primary Sources:** X Queue `#181` (`@kabeaiillust`, `MemT-Harness`), `#186` (`@liujonathan24`, NetHack+ `arXiv:2612.06161`), `#195` (`@fanofaliens`, `PreTrainBench` / ApexLM 5.38B MoE)  
-**Verification Harness:** [glass_wake_probe.py](file:///home/lucas/Desktop/front%20burner/repos/WHITEMAGIC/WMv10/benchmarks/pillar4_architecture_probes/glass_wake_probe.py), [test_pillar4_contracts.py](file:///home/lucas/Desktop/front%20burner/repos/WHITEMAGIC/WMv10/benchmarks/pillar4_architecture_probes/test_pillar4_contracts.py)
+**Verification Harness:** [glass_wake_probe.py](../../../benchmarks/pillar4_architecture_probes/glass_wake_probe.py), [test_pillar4_contracts.py](../../../benchmarks/pillar4_architecture_probes/test_pillar4_contracts.py)
 
 ---
 
@@ -24,7 +24,7 @@ Three Pillar 4 engineering artifacts converge on a single operational thesis for
 | Invariant | Mechanism | WhiteMagic Alignment |
 |---|---|---|
 | **Bit-Identical Bypass** | Topic gate checks lexical/semantic relevance against active ledger topics; when `enabled=False` or overlap `< threshold`, **0 prefix tokens** are injected (`sha256(model_input) == sha256(base_prompt)`). | Prevents memory-injection regression on clean reasoning/coding tasks (`MemTSidecarHarness.prepare_model_input`). |
-| **Crash-Safe Atomic Persistence** | Every turn update serializes to `<state>.json.tmp`, calls `flush()` + `os.fsync()`, and commits via `os.replace(tmp, state_path)`. | Eliminates partial-write JSON corruption across process restarts or power loss; complements `wm3` LMDB (`data.mdb` + `journal.jsonl`) sidecars ([STORE_LAYOUT.md](file:///home/lucas/Desktop/front%20burner/repos/WHITEMAGIC/WMv10/docs/STORE_LAYOUT.md)). |
+| **Crash-Safe Atomic Persistence** | Every turn update serializes to `<state>.json.tmp`, calls `flush()` + `os.fsync()`, and commits via `os.replace(tmp, state_path)`. | Eliminates partial-write JSON corruption across process restarts or power loss; complements `wm3` LMDB (`data.mdb` + `journal.jsonl`) sidecars ([STORE_LAYOUT.md](../../STORE_LAYOUT.md)). |
 | **Portable Dual-Layer Sidecar** | Human-inspectable JSON ledger (`state.json`) travels alongside binary neural state. | Pairs with Gen3 `wm3` LMDB (`records`/`relations` DBIs) and `muninn-engine` `.hms` rolling estate holograms (`huginn1_estate.hms`, `muninn4_hippocampus.hms`) / Gen4 `VALK4` spores. |
 
 ### 2.2 Integration Flow
@@ -65,11 +65,11 @@ To run autonomous R&D loops safely without burning frontier quota on routine boo
 
 | R&D Phase | Approved Tier / Organ | WhiteMagic Substrate & Guardrail |
 |---|---|---|
-| **0. Telemetry & Failure Audit** | `$0` Local (`Huginn-3 S0`, `Muninn-6 S1`) + `wm-sim` | `wm-sim query "<topic>" --include-failures` checks prior failed recipes before launching a run; `wm-dream` summarizes rolling telemetry into `<480 B` `dream_digest.md` ([wm-dream](file:///home/lucas/.local/bin/wm-dream)). |
+| **0. Telemetry & Failure Audit** | `$0` Local (`Huginn-3 S0`, `Muninn-6 S1`) + `wm-sim` | `wm-sim query "<topic>" --include-failures` checks prior failed recipes before launching a run; `wm-dream` summarizes rolling telemetry into `<480 B` `dream_digest.md` (`wm-dream`). |
 | **1. Hypothesis & Ablation Codegen** | `Grok 4.7+` / `Gemini 4 Hydrogen (High)` | Scoped parallel workers generate tokenizer/dataloader/ablation diffs in isolated workspaces (`share`/`branch`). |
 | **2. Proxy Yardstick Screening (`DuoDiscover`)** | `$0` Local (`Valkyrie-M3 S2` + deterministic probes) | Fast proxy yardsticks + `KekkaiStructGuard` filter regressions before expensive GPU pretraining epochs launch. |
 | **3. Autonomous 24h Loop Coordination & Synthesis** | `Gemini 4 Neon (High)` | Reviews experiment scoreboard across `wm3` + DuckDB telemetry, selects winning MoE hyperparameters, and synthesizes reproducible CPR-backed report + artifacts. |
 | **4. Safety & Budget Gate** | `wm-huginn kekkai` + Glass Law 1 FSM | Blocks destructive workspace/data operations (`[VETO_NEG0]`) and batches non-blocking ablation status into `AMBER` `REVIEW_DECK`. |
 
 ### 4.2 Verifiable Execution Contract
-All Pillar 4 contracts above (`MemTSidecarHarness`, `NetHackWorldStruct`, `KekkaiStructGuard`, `rewind_beam_search`) are implemented and verified in [glass_wake_probe.py](file:///home/lucas/Desktop/front%20burner/repos/WHITEMAGIC/WMv10/benchmarks/pillar4_architecture_probes/glass_wake_probe.py) and tested by [test_pillar4_contracts.py](file:///home/lucas/Desktop/front%20burner/repos/WHITEMAGIC/WMv10/benchmarks/pillar4_architecture_probes/test_pillar4_contracts.py).
+All Pillar 4 contracts above (`MemTSidecarHarness`, `NetHackWorldStruct`, `KekkaiStructGuard`, `rewind_beam_search`) are implemented and verified in [glass_wake_probe.py](../../../benchmarks/pillar4_architecture_probes/glass_wake_probe.py) and tested by [test_pillar4_contracts.py](../../../benchmarks/pillar4_architecture_probes/test_pillar4_contracts.py).

@@ -2,8 +2,8 @@
 
 **Status:** Architecture Specification (WMv10 Pillar 4)  
 **Primary Source:** X Queue `#187` (`@rampglass` / `@seboliver16`, *"Table Stakes for Proactive Agents"*)  
-**Measured Evidence:** [probe_results.json](file:///home/lucas/Desktop/front%20burner/repos/WHITEMAGIC/WMv10/benchmarks/pillar4_architecture_probes/probe_results.json)  
-**Reference Implementation & Tests:** [glass_wake_probe.py](file:///home/lucas/Desktop/front%20burner/repos/WHITEMAGIC/WMv10/benchmarks/pillar4_architecture_probes/glass_wake_probe.py), [test_pillar4_contracts.py](file:///home/lucas/Desktop/front%20burner/repos/WHITEMAGIC/WMv10/benchmarks/pillar4_architecture_probes/test_pillar4_contracts.py)
+**Measured Evidence:** [probe_results.json](../../../benchmarks/pillar4_architecture_probes/probe_results.json)  
+**Reference Implementation & Tests:** [glass_wake_probe.py](../../../benchmarks/pillar4_architecture_probes/glass_wake_probe.py), [test_pillar4_contracts.py](../../../benchmarks/pillar4_architecture_probes/test_pillar4_contracts.py)
 
 ---
 
@@ -62,7 +62,7 @@ Proactive background agents fail when every intermediate observation pings the h
 | **AMBER** | Deferred (`queued_for_deck=True`) | Non-blocking work continues; item queued | `whitemagic.glass.review_deck/1.0` flushed at operator review window |
 | **RED** | Hard Interrupt (`notify_operator=True`) | Consumes 1 hourly budget token (`max_red_per_hour=3`, `min_red_cooldown_s=300s`); safety vetoes set `halt_execution=True` | Sangha Whiteboard `:8787` `@lucas` + signed CPR pointer |
 
-Reference implementation: `InterruptionBudgetFSM`, `EventSignal`, `BudgetConfig`, `EscalationDecision` in [glass_wake_probe.py](file:///home/lucas/Desktop/front%20burner/repos/WHITEMAGIC/WMv10/benchmarks/pillar4_architecture_probes/glass_wake_probe.py).
+Reference implementation: `InterruptionBudgetFSM`, `EventSignal`, `BudgetConfig`, `EscalationDecision` in [glass_wake_probe.py](../../../benchmarks/pillar4_architecture_probes/glass_wake_probe.py).
 
 ---
 
@@ -79,7 +79,7 @@ Instead of keeping a frontier model polling in a loop, WhiteMagic gates every wa
 | **Tier 3 (S2)** | `Valkyrie-M3 1.028B` (`valkyrie_m3_1B_school_v40_s3.tm7b`) | **842.0 MB** | On-demand (`~842 MB` mapped) | One-shot cold load: **9,944.50 ms** wall / **640.15 ms** engine inference | **$0.00** | Deep local formal proof, offline PAE synthesis, multi-step code audit when S0/S1 conformal margin is low. |
 | **Tier 4 (Frontier)** | `Grok 4.7+` -> `Gemini 4 Hydrogen (High)` -> `Gemini 4 Neon (High)` | Cloud / API | `0 MB` local | Seconds (network) | Metered | Invoked **only** when S0–S2 cannot resolve ambiguity or require multi-file refactoring / apex coordination. |
 
-### 3.2 Key Measured Design Insights from [probe_results.json](file:///home/lucas/Desktop/front%20burner/repos/WHITEMAGIC/WMv10/benchmarks/pillar4_architecture_probes/probe_results.json)
+### 3.2 Key Measured Design Insights from [probe_results.json](../../../benchmarks/pillar4_architecture_probes/probe_results.json)
 1. **Resident UNIX Sockets Eliminate Subprocess Tax:** Calling `Huginn-3` and `Muninn-6` over `/tmp/wm_huginn.sock` and `/tmp/wm_muninn.sock` (as used by `wm-tricameral-mcp` / daemon mode) cuts round-trip latency from `759–970 ms` (Python CLI spawn) down to **`102.34–281.74 ms`** with URC prefix caching (`urc_hit_tokens=16` on Muninn).
 2. **Resident S0+S1 Costs Only `356.87 MB` Combined RAM:** Keeping `wm-army-daemon` (`3.29 MB`) + `Huginn-3 S0` (`132.51 MB`) + `Muninn-6 S1` (`224.36 MB`) warm totals **`360.16 MB` RSS** (`0.00 CU`), whereas `Valkyrie-M3 S2` (`842.0 MB`, `9.94 s` cold disk load, `640.15 ms` inference) stays lazy/on-demand unless a sustained S2 batch is active.
 
@@ -92,7 +92,7 @@ Conflating policy with storage forces agents either to bloat model weights/KV-ca
 
 | Layer | Responsibility | Concrete Substrate / Mechanism |
 |---|---|---|
-| **External Memory Storage (Outside Model)** | Durable, versioned, ACL-scoped, queryable truth with provenance | - **Gen3 LMDB (`wm3`):** `data.mdb` (`records`, `relations`, `postings`, `embeddings`, `nullifiers`, `receipts` DBIs) + append-only `journal.jsonl` ([STORE_LAYOUT.md](file:///home/lucas/Desktop/front%20burner/repos/WHITEMAGIC/WMv10/docs/STORE_LAYOUT.md)).<br>- **SQLite + FTS5 / DuckDB:** Field-weighted full-text + columnar OLAP materialized views linked by `(event_id, session_id, branch, file, line)`.<br>- **Git + CPRs:** `wm-receipt/1.2` / `mandala-cpr-pointer/0.5` verified by [wm-cpr-bridge](file:///home/lucas/.local/bin/wm-cpr-bridge).<br>- **Sidecar Ledgers:** `state.json` (atomic `state.json.tmp + os.replace`) and `.hms` holograms. |
+| **External Memory Storage (Outside Model)** | Durable, versioned, ACL-scoped, queryable truth with provenance | - **Gen3 LMDB (`wm3`):** `data.mdb` (`records`, `relations`, `postings`, `embeddings`, `nullifiers`, `receipts` DBIs) + append-only `journal.jsonl` ([STORE_LAYOUT.md](../../STORE_LAYOUT.md)).<br>- **SQLite + FTS5 / DuckDB:** Field-weighted full-text + columnar OLAP materialized views linked by `(event_id, session_id, branch, file, line)`.<br>- **Git + CPRs:** `wm-receipt/1.2` / `mandala-cpr-pointer/0.5` verified by `wm-cpr-bridge`.<br>- **Sidecar Ledgers:** `state.json` (atomic `state.json.tmp + os.replace`) and `.hms` holograms. |
 | **Model-Side Memory Policy (Inside Model / Harness)** | **When** to read, **what** to retain/compress/forget, and **when** to bypass | - **NOOA-style Context Policy:** `Huginn-3` (`squeeze`, `recall-rank`) and `Muninn-6` (`crystallize`, `reconcile`) decide what fits in active context vs evicted.<br>- **MemT Topic-Gating (`MemTSidecarHarness`):** Skips memory injection on unrelated queries so base inference remains **bit-identical** (`OFF == exact base model`).<br>- **Branch Supersession:** Active context policy invalidates recalled assertions when live git branch/commit SHA diverges. |
 
 ### 4.2 Contract Invariants
