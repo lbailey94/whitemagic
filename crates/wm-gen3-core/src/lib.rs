@@ -183,7 +183,9 @@ pub use transport::{
 /// developer's absolute ThinkPad path, so a valid Mac checkout failed four
 /// tests):
 /// 1. `WM_GEN3_EMBED_CACHE` when set (a local fastembed cache);
-/// 2. `<repo>/.fastembed_cache` (repo-local default, portable across hosts).
+/// 2. `<repo>/.fastembed_cache` in debug builds or when that checkout path
+///    exists at runtime (so release binaries never leak CI build paths);
+/// 3. `.fastembed_cache` (relative fallback when neither is present).
 #[must_use]
 pub fn embed_cache_dir() -> std::path::PathBuf {
     if let Ok(dir) = std::env::var("WM_GEN3_EMBED_CACHE") {
@@ -195,7 +197,10 @@ pub fn embed_cache_dir() -> std::path::PathBuf {
     dir.pop(); // crates/
     dir.pop(); // repo root
     dir.push(".fastembed_cache");
-    dir
+    if cfg!(debug_assertions) || dir.exists() {
+        return dir;
+    }
+    std::path::PathBuf::from(".fastembed_cache")
 }
 
 /// [`embed_cache_dir`] with a loud, actionable missing-cache panic: the

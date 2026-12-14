@@ -484,14 +484,22 @@ pub fn run_self_test() -> bool {
             }
             let _ = fs::remove_file(&test_path);
 
-            // Test 2: Accessing ~/.bashrc or other user home files outside RW must fail
-            let home = env::var("HOME").unwrap_or_else(|_| "/home/lucas".to_string());
-            let bashrc = format!("{home}/.bashrc");
-            if fs::read_to_string(&bashrc).is_ok() {
-                eprintln!(
-                    "[wm-sandbox child] Test 2 FAILED: Unauthorized read to {bashrc} succeeded!"
-                );
-                libc::_exit(11);
+            // Test 2: Accessing ~/.bashrc or other user home files outside RW must fail.
+            // Skip when HOME is unset or under /tmp or /var/tmp, since SandboxBuilder::new()
+            // intentionally grants RW access to /tmp.
+            if let Ok(home) = env::var("HOME") {
+                let home_path = Path::new(&home);
+                let in_temp = home_path.starts_with("/tmp") || home_path.starts_with("/var/tmp");
+                if !in_temp {
+                    let bashrc = home_path.join(".bashrc");
+                    if fs::read_to_string(&bashrc).is_ok() {
+                        eprintln!(
+                            "[wm-sandbox child] Test 2 FAILED: Unauthorized read to {} succeeded!",
+                            bashrc.display()
+                        );
+                        libc::_exit(11);
+                    }
+                }
             }
 
             // Test 3: Network connect must fail (Zero Egress)
@@ -559,16 +567,19 @@ mod tests {
                 .expect("spawn confined /bin/true");
             assert!(ok_status.success());
 
-            let home = env::var("HOME").unwrap_or_else(|_| "/home/lucas".to_string());
-            let bashrc = format!("{home}/.bashrc");
-            if PathBuf::from(&bashrc).exists() {
-                let deny_status = builder
-                    .spawn_command("/bin/cat", &[bashrc])
-                    .expect("spawn confined /bin/cat ~/.bashrc");
-                assert!(
-                    !deny_status.success(),
-                    "Landlock per-dispatch sandbox must deny reading ~/.bashrc"
-                );
+            if let Ok(home) = env::var("HOME") {
+                let home_path = Path::new(&home);
+                let in_temp = home_path.starts_with("/tmp") || home_path.starts_with("/var/tmp");
+                let bashrc = home_path.join(".bashrc");
+                if !in_temp && bashrc.exists() {
+                    let deny_status = builder
+                        .spawn_command("/bin/cat", &[bashrc.to_string_lossy().into_owned()])
+                        .expect("spawn confined /bin/cat ~/.bashrc");
+                    assert!(
+                        !deny_status.success(),
+                        "Landlock per-dispatch sandbox must deny reading ~/.bashrc"
+                    );
+                }
             }
         }
     }
