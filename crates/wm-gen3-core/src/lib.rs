@@ -116,11 +116,6 @@ pub use action_skeleton::{
     ActionSkeleton, AstActionType, AstDelta, ReversibilityClass, SkeletonValidationResult,
     StepGateEscalationDecision,
 };
-pub use edg::{
-    EdgExecutionResult, EdgExecutor, EdgGraph, EdgNode, FallbackEvent, FaultClass, GdrCache,
-    McpInjectorGuard, PublicGuard, PublicGuardKind, SubstitutionCertificate,
-    verify_certificate_chain,
-};
 pub use belief::{
     BeliefCalibrationReport, BeliefClaim, BeliefValidityState, PacmiCascadeReport,
     STATUTORY_EB_PRIOR_K, compute_statutory_calibration, empirical_bayes_recalibrate,
@@ -137,6 +132,11 @@ pub use citta_oscillator::{
 pub use cladistics::{VerifierCanaryResult, VerifierCertificationReport};
 pub use covenant::{
     CovenantView, GroundAspect, MandalaKosha, PrimordialCovenant, RSI_LAWS, SUBSTRATE_ARTICLES,
+};
+pub use edg::{
+    EdgExecutionResult, EdgExecutor, EdgGraph, EdgNode, FallbackEvent, FaultClass, GdrCache,
+    McpInjectorGuard, PublicGuard, PublicGuardKind, SubstitutionCertificate,
+    verify_certificate_chain,
 };
 pub use gen1_gems::{GemCluster, Gen1Arsenal, Gen1Gem, PluginPack};
 pub use rerank_spore::{RerankCandidateInput, Wm7dRerankSpore, try_load_default_wm7d_spore};

@@ -579,15 +579,18 @@ class WhiteboardHandler(SimpleHTTPRequestHandler):
     fn healthy_injector() -> McpInjectorGuard {
         use serde_json::json;
         let mut inj = McpInjectorGuard::new();
-        inj.register_tool("code_graph", |_| {
-            json!({"ok": true, "matches": ["src/lib.rs:42"], "primary_file": "src/lib.rs"})
-        });
-        inj.register_tool("batch_search", |_| {
-            json!({"ok": true, "matches": ["src/lib.rs:42"], "primary_file": "src/lib.rs"})
-        });
-        inj.register_tool("read_slices", |_| {
-            json!({"ok": true, "content": "pub fn verify() -> bool { true }"})
-        });
+        inj.register_tool(
+            "code_graph",
+            |_| json!({"ok": true, "matches": ["src/lib.rs:42"], "primary_file": "src/lib.rs"}),
+        );
+        inj.register_tool(
+            "batch_search",
+            |_| json!({"ok": true, "matches": ["src/lib.rs:42"], "primary_file": "src/lib.rs"}),
+        );
+        inj.register_tool(
+            "read_slices",
+            |_| json!({"ok": true, "content": "pub fn verify() -> bool { true }"}),
+        );
         inj.register_tool("apply_edits", |_| json!({"ok": true, "applied": true}));
         inj.register_tool("run_checks", |_| json!({"ok": true, "exit_code": 0}));
         inj
@@ -694,9 +697,12 @@ class WhiteboardHandler(SimpleHTTPRequestHandler):
         assert_ne!(g1.scope_guard_fingerprint(), g3.scope_guard_fingerprint());
 
         let mut guard_drifted = refact_4step_nodes();
-        guard_drifted[3]
-            .post_guards
-            .push(PublicGuard::new("ok", PublicGuardKind::Eq, "ok", json!(true)));
+        guard_drifted[3].post_guards.push(PublicGuard::new(
+            "ok",
+            PublicGuardKind::Eq,
+            "ok",
+            json!(true),
+        ));
         let (_, hit4) = cache
             .compile_or_get("wf_refact", guard_drifted, true)
             .unwrap();
@@ -734,9 +740,10 @@ class WhiteboardHandler(SimpleHTTPRequestHandler):
 
         let graph = EdgGraph::new("wf_branch", "n1_graph", nodes).unwrap();
         let mut inj = healthy_injector();
-        inj.register_tool("code_graph", |_| {
-            json!({"ok": true, "matches": [], "primary_file": "src/lib.rs"})
-        });
+        inj.register_tool(
+            "code_graph",
+            |_| json!({"ok": true, "matches": [], "primary_file": "src/lib.rs"}),
+        );
 
         let mut llm_calls = 0usize;
         let res = EdgExecutor::default().execute(
