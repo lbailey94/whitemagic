@@ -506,6 +506,7 @@ pub struct SubstitutionCertificate {
 
 impl SubstitutionCertificate {
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn compute_hash(
         graph_id: &str,
         node_id: &str,
@@ -645,9 +646,7 @@ impl McpInjectorGuard {
         attempt: usize,
         max_retries: usize,
     ) -> bool {
-        reversibility.is_automatically_retryable()
-            && fault.is_retryable()
-            && attempt <= max_retries
+        reversibility.is_automatically_retryable() && fault.is_retryable() && attempt <= max_retries
     }
 
     /// Invokes the underlying tool (or fault schedule), returning raw JSON wire output.
@@ -769,7 +768,8 @@ impl EdgExecutor {
             let bound_args = bind_args_template(&node.args_template, initial_context, &outputs);
 
             // 1. AST-scoped Stigmergy conflict check (via ActionSkeleton::conflicts_with_stigmergy)
-            if let (Some((field, now_ms, threshold, issuer)), Some(skel)) = (stigmergy, &node.skeleton)
+            if let (Some((field, now_ms, threshold, issuer)), Some(skel)) =
+                (stigmergy, &node.skeleton)
             {
                 let conflicts = skel.conflicts_with_stigmergy(field, now_ms, threshold, issuer);
                 if !conflicts.is_empty() {
@@ -848,10 +848,8 @@ impl EdgExecutor {
                             format!("malformed JSON from MCP tool: {e}"),
                         )),
                         Ok(val) => {
-                            let is_err = val
-                                .get("isError")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
+                            let is_err =
+                                val.get("isError").and_then(Value::as_bool).unwrap_or(false);
                             if !val.is_object() || is_err {
                                 let msg = val
                                     .get("error")
