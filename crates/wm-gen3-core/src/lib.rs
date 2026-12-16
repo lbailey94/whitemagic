@@ -43,6 +43,7 @@ pub mod contract;
 pub mod covenant;
 pub mod dream;
 pub mod dsl;
+pub mod edg;
 pub mod engram;
 pub mod evidence;
 pub mod factory;
@@ -114,6 +115,11 @@ pub use tripartite_router::{CognitiveTier, RoutingDecision, TripartiteRouter};
 pub use action_skeleton::{
     ActionSkeleton, AstActionType, AstDelta, ReversibilityClass, SkeletonValidationResult,
     StepGateEscalationDecision,
+};
+pub use edg::{
+    EdgExecutionResult, EdgExecutor, EdgGraph, EdgNode, FallbackEvent, FaultClass, GdrCache,
+    McpInjectorGuard, PublicGuard, PublicGuardKind, SubstitutionCertificate,
+    verify_certificate_chain,
 };
 pub use belief::{
     BeliefCalibrationReport, BeliefClaim, BeliefValidityState, PacmiCascadeReport,
