@@ -357,9 +357,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
 
+      - name: Authenticate with crates.io via OIDC
+        id: crates-auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
       - name: Publish crates.io (dependency order, 429-aware)
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
         run: |
           set -uo pipefail
           CRATES="$(python3 scripts/crates_publish_order.py)"
@@ -385,14 +389,19 @@ jobs:
             done
           done
 
+      # Omit registry-url so setup-node does not write a blank NODE_AUTH_TOKEN
+      # into .npmrc and interfere with npm OIDC Trusted Publishing.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
-          registry-url: https://registry.npmjs.org
+          node-version: '24'
 
-      - name: Publish npm
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        run: |
+          npm install -g npm@latest
+          npm --version
+
+      - name: Publish npm (OIDC Trusted Publishing + automatic provenance)
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
           cd npm/whitemagic-mcp
