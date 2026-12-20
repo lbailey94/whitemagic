@@ -395,10 +395,15 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+      - name: Verify bundled npm >= 11.5.1 for OIDC Trusted Publishing
         run: |
-          npm install -g npm@latest
-          npm --version
+          ver="$(npm --version)"
+          echo "npm ${ver}"
+          node -e '
+            const [maj, min, pat] = process.argv[1].split(".").map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            if (!ok) { console.error(`npm ${process.argv[1]} < 11.5.1`); process.exit(1); }
+          ' "$ver"
 
       - name: Publish npm (OIDC Trusted Publishing + automatic provenance)
         env:
