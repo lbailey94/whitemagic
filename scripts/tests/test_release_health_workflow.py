@@ -148,7 +148,7 @@ esac
             release,
             r"  registries:\n[\s\S]*?\n    needs: \[publish, certify-install\]",
         )
-        npm_publish = release.split("      - name: Publish npm\n", 1)[1].split("\n      - ", 1)[0]
+        npm_publish = release.split("      - name: Publish npm (OIDC Trusted Publishing + automatic provenance)\n", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("npm publish --access public --tag quarantine", npm_publish)
         docker_publish = release.split("      - name: Publish Docker Hub (multi-arch; skips without secrets)\n", 1)[1].split("\n      - ", 1)[0]
         self.assertIn('TAGS=(-t "lbailey94/whitemagic:${VERSION}")', docker_publish)
