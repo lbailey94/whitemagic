@@ -23,8 +23,10 @@ are independent selectors controlled by release health.
 
 ```bash
 npx -y whitemagic-mcp@11.3.0 --version  # wm 11.3.0
-npx -y whitemagic-mcp@11.3.0 grimoire --plan
+npx -y whitemagic-mcp@11.3.0 selftest   # invariant self-test + host diagnostics
 ```
+
+Core MCP capabilities: cryptographic receipt verification, ERC-8004 agent validator, context token compression, and pre-flight agent safety gate.
 
 The MCP client starts `serve` over stdio. For clients that accept `mcpServers`
 JSON, give the server a real absolute store path. `npx` and `node` must be on

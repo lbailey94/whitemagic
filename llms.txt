@@ -12,8 +12,10 @@ with glibc 2.39 or newer and Apple Silicon macOS.
 ```sh
 curl -fsSL 'https://www.whitemagic.dev/install.sh?ref=gen3-llms' | sh -s -- --version v11.3.0 --dir "$HOME/.local/bin"
 "$HOME/.local/bin/wm" --version
-"$HOME/.local/bin/wm" grimoire --plan
+"$HOME/.local/bin/wm" selftest --json
 ```
+
+Key capabilities: cryptographic receipt verification, ERC-8004 agent validator, context token compression, and pre-flight agent safety gate.
 
 See the [install guide](https://www.whitemagic.dev/install) for manual checksums,
 the Gen 2 Windows/Intel macOS fallback, and a first save-and-recall exercise.
@@ -58,7 +60,7 @@ export PATH="$HOME/.local/bin:$PATH"
 wm --version          # wm 11.3.0 (Gen3 line)
 wm selftest --json    # install invariant + host_status/host_health
 wm selftest --strict  # exit 1 only when the host verdict is critical
-wm wave4-benchmark    # Wave-4 Takwin & trace-shrinking benchmark (PEB-23..25)
+wm wave4-benchmark    # Trace-shrinking & context token compression benchmark (PEB-23..25)
 ```
 
 ## Agent onboarding
