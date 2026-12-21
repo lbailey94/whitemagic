@@ -104,3 +104,25 @@ host-as-identity-blind-spot (2026-07-25), confused-deputy HR demo
   destructive surface enumerated? Audit — can you replay who did what,
   through which agent, last Tuesday, from the karma chain + journal
   alone? Any "not really" is a known gap, not a silent assumption.
+
+## Hosted Surface (`mcp.whitemagic.dev` & `api.whitemagic.dev`)
+
+The local `whitemagic` binary described above is a single-user local process.
+Separately, the project operates an optional hosted evaluation and API lane
+for remote MCP clients and pay-per-call x402 callers:
+
+- **Endpoints**: `https://mcp.whitemagic.dev` (read-only public corpus MCP
+  lane and OAuth 2.1 authorization server) and `https://api.whitemagic.dev`
+  (public API gateway). Both serve RFC 9116 disclosure metadata at
+  `/.well-known/security.txt`.
+- **OAuth 2.1 hardening**: Authorization Code + PKCE (`S256` only), RFC 8414
+  and RFC 9728 metadata, RFC 8707 `resource` indicator validation on
+  `/authorize` and `/token` (`invalid_target` on mismatch), and RFC 9207 `iss`
+  authorization-response parameters
+  (`authorization_response_iss_parameter_supported: true`).
+- **Fail-closed monetization**: Paid x402 routes reject unauthenticated or
+  unpaid requests with HTTP `402` before executing billable operations; the
+  hosted lane holds no user private stores or local LMDB data.
+- **Boundary**: Do not send private local memories, secrets, or personal data
+  to the hosted evaluation lane. Report hosted-lane vulnerabilities privately
+  via GitHub Security Advisory or `security@whitemagic.dev`.
