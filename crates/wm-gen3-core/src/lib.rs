@@ -75,6 +75,7 @@ pub mod relativity;
 pub mod rerank_spore;
 pub mod roaring_bitmap;
 pub mod sentinel;
+pub mod slot_supersession;
 pub mod spectroscopy;
 pub mod spine;
 pub mod stigmergy;
