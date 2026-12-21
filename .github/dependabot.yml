@@ -14,36 +14,66 @@ updates:
         update-types:
           - minor
           - patch
+        patterns:
+          - "*"
     ignore:
-      # vendor/candle-core carries a documented one-line patch (see
-      # vendor/candle-core/PATCH.md); a machine bump would drop it silently.
-      - dependency-name: candle-core
+      # vendor/candle-core carries a documented one-line patch (vendor/candle-core/PATCH.md).
+      - dependency-name: "candle-core"
+      # RustCrypto lockstep guard: keep sha1/sha2 below 0.11 and ripemd below 0.2 while digest is 0.10.x.
+      - dependency-name: "sha1"
+        versions: [">= 0.11.0"]
+      - dependency-name: "sha2"
+        versions: [">= 0.11.0"]
+      - dependency-name: "ripemd"
+        versions: [">= 0.2.0"]
 
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
-      interval: monthly
+      interval: weekly
+      day: monday
     open-pull-requests-limit: 3
     labels:
       - dependencies
     groups:
-      actions:
+      actions-minor-patch:
         applies-to: version-updates
+        update-types:
+          - minor
+          - patch
         patterns:
           - "*"
 
   - package-ecosystem: npm
     directory: "/npm/whitemagic-mcp"
     schedule:
-      interval: monthly
+      interval: weekly
+      day: monday
     open-pull-requests-limit: 3
     labels:
       - dependencies
+    groups:
+      npm-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+        patterns:
+          - "*"
 
   - package-ecosystem: docker
     directory: "/"
     schedule:
-      interval: monthly
+      interval: weekly
+      day: monday
     open-pull-requests-limit: 2
     labels:
       - dependencies
+    groups:
+      docker-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+        patterns:
+          - "*"
