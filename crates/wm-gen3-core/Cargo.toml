@@ -23,6 +23,10 @@ reference-models = []
 name = "warm_embed_cache"
 required-features = ["fastembed"]
 
+[[bin]]
+name = "wm-catuskoti-eval"
+path = "src/bin/wm_catuskoti_eval.rs"
+
 [[test]]
 name = "adversary_contract"
 required-features = ["reference-models"]
