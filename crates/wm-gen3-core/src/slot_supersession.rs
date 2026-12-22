@@ -686,6 +686,254 @@ impl SlotLedger {
             active_slot_record_ids,
         }
     }
+
+    /// Hybrid ingest path bridging deterministic `extract_slot` with an external calibrated
+    /// semantic cross-scorer (`forseti_slot_gate_bf16.pt`).
+    ///
+    /// Hard safety invariants:
+    /// 1. Explicit structured/KV/NL updates take the `$0` deterministic fast path immediately.
+    /// 2. Epistemic domain isolation (`can_supersede_domain`) is ALWAYS enforced in Rust
+    ///    BEFORE acting on any neural `Supersedes` verdict — cross-domain overrides are
+    ///    blocked unconditionally even if the classifier is overconfident.
+    /// 3. Below `threshold` confidence or on `Unrelated`, the ledger abstains (zero false
+    ///    supersessions).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ingest_with_gate(
+        &mut self,
+        record_id: impl Into<String>,
+        content: &str,
+        inferred_value: Option<&str>,
+        source_id: impl Into<String>,
+        domain: Domain,
+        valid_from: impl Into<String>,
+        valid_until: Option<String>,
+        recorded_at: impl Into<String>,
+        target_record_id: Option<&str>,
+        verdict: Option<&SlotGateVerdict>,
+        threshold: f32,
+    ) -> HybridIngestOutcome {
+        let record_id = record_id.into();
+        let source_id = source_id.into();
+        let valid_from = valid_from.into();
+        let recorded_at = recorded_at.into();
+
+        // 1. Deterministic fast path: explicit JSON, KV token, or update-cued NL.
+        if let Some(ext) = extract_slot(content)
+            && ext.is_explicit_update
+        {
+            let vf = ext.valid_from.unwrap_or(valid_from);
+            let vu = ext.valid_until.or(valid_until);
+            let out = self.ingest_structured(
+                record_id,
+                &ext.key.subject,
+                &ext.key.predicate,
+                ext.value,
+                source_id,
+                domain,
+                vf,
+                vu,
+                recorded_at,
+                ext.supersedes,
+                true,
+            );
+            return HybridIngestOutcome::Direct(out);
+        }
+
+        // 2. Fallback to calibrated Forseti gate verdict when regex missed or hesitated.
+        let Some(v) = verdict else {
+            if let Some(ext) = extract_slot(content) {
+                let vf = ext.valid_from.unwrap_or(valid_from);
+                let vu = ext.valid_until.or(valid_until);
+                let out = self.ingest_structured(
+                    record_id,
+                    &ext.key.subject,
+                    &ext.key.predicate,
+                    ext.value,
+                    source_id,
+                    domain,
+                    vf,
+                    vu,
+                    recorded_at,
+                    ext.supersedes,
+                    false,
+                );
+                return HybridIngestOutcome::Direct(out);
+            }
+            return HybridIngestOutcome::Direct(IngestOutcome::SkippedNoSlot);
+        };
+
+        let target = target_record_id
+            .and_then(|id| self.by_id.get(id).copied())
+            .map(|idx| self.records[idx].clone());
+
+        // 3. Strict fail-closed immutable domain guard ALWAYS runs FIRST:
+        // even if the neural gate outputs Supersedes (0.999) or Unrelated (0.9995),
+        // cross-domain attempts against a target slot are explicitly blocked as
+        // GateBlockedCrossDomain (100.0% audit block rate by construction).
+        if let Some(ref t) = target
+            && !can_supersede_domain(domain, t.domain)
+        {
+            return HybridIngestOutcome::GateBlockedCrossDomain {
+                slot: t.key.as_id(),
+                target_record_id: Some(t.record_id.clone()),
+                incoming_domain: domain,
+                existing_domain: t.domain,
+                gate_label: v.label,
+                confidence: v.confidence,
+                latency_us: v.latency_us,
+            };
+        }
+
+        if v.label == SlotGateLabel::DomainGuard {
+            return HybridIngestOutcome::GateBlockedCrossDomain {
+                slot: target.as_ref().map(|t| t.key.as_id()).unwrap_or_default(),
+                target_record_id: target.as_ref().map(|t| t.record_id.clone()),
+                incoming_domain: domain,
+                existing_domain: target.as_ref().map(|t| t.domain).unwrap_or(domain),
+                gate_label: v.label,
+                confidence: v.confidence,
+                latency_us: v.latency_us,
+            };
+        }
+
+        // 4. Confidence threshold & unrelated abstention.
+        if v.confidence < threshold || v.label == SlotGateLabel::Unrelated {
+            return HybridIngestOutcome::GateAbstained {
+                gate_label: v.label,
+                confidence: v.confidence,
+                threshold,
+                latency_us: v.latency_us,
+            };
+        }
+
+        let Some(t) = target else {
+            return HybridIngestOutcome::GateAbstained {
+                gate_label: v.label,
+                confidence: v.confidence,
+                threshold,
+                latency_us: v.latency_us,
+            };
+        };
+
+        match v.label {
+            SlotGateLabel::Supersedes => {
+                let val = inferred_value
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| content.trim().to_string());
+                let slot_id = t.key.as_id();
+                let target_id = t.record_id.clone();
+                let _ = self.ingest_structured(
+                    record_id.clone(),
+                    &t.key.subject,
+                    &t.key.predicate,
+                    val.clone(),
+                    source_id,
+                    domain,
+                    valid_from,
+                    valid_until,
+                    recorded_at,
+                    Some(target_id.clone()),
+                    true,
+                );
+                HybridIngestOutcome::GateSuperseded {
+                    record_id,
+                    slot: slot_id,
+                    target_record_id: target_id,
+                    value: val,
+                    confidence: v.confidence,
+                    latency_us: v.latency_us,
+                }
+            }
+            SlotGateLabel::Confirms => {
+                let slot_id = t.key.as_id();
+                let target_id = t.record_id.clone();
+                // Confirmation preserves the active value without creating a supersedes edge.
+                let _ = self.ingest_structured(
+                    record_id.clone(),
+                    &t.key.subject,
+                    &t.key.predicate,
+                    t.value.clone(),
+                    source_id,
+                    domain,
+                    valid_from,
+                    valid_until,
+                    recorded_at,
+                    None,
+                    false,
+                );
+                HybridIngestOutcome::GateConfirmed {
+                    record_id,
+                    slot: slot_id,
+                    target_record_id: target_id,
+                    confidence: v.confidence,
+                    latency_us: v.latency_us,
+                }
+            }
+            SlotGateLabel::DomainGuard | SlotGateLabel::Unrelated => unreachable!(),
+        }
+    }
+}
+
+/// Default calibrated probability floor for acting on a [`SlotGateVerdict`].
+pub const FORSETI_DEFAULT_THRESHOLD: f32 = 0.80;
+
+/// Four-way semantic relation emitted by Wave 6B's `forseti_slot_gate_bf16.pt`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotGateLabel {
+    Supersedes,
+    Confirms,
+    DomainGuard,
+    Unrelated,
+}
+
+/// Calibrated verdict from an external semantic slot cross-scorer (`forseti_slot_gate_bf16.pt`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlotGateVerdict {
+    pub label: SlotGateLabel,
+    pub confidence: f32,
+    pub probs: [f32; 4],
+    pub latency_us: u64,
+    pub model_id: String,
+    pub temp_cal: f32,
+}
+
+/// Outcome of [`SlotLedger::ingest_with_gate`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum HybridIngestOutcome {
+    Direct(IngestOutcome),
+    GateSuperseded {
+        record_id: String,
+        slot: String,
+        target_record_id: String,
+        value: String,
+        confidence: f32,
+        latency_us: u64,
+    },
+    GateConfirmed {
+        record_id: String,
+        slot: String,
+        target_record_id: String,
+        confidence: f32,
+        latency_us: u64,
+    },
+    GateBlockedCrossDomain {
+        slot: String,
+        target_record_id: Option<String>,
+        incoming_domain: Domain,
+        existing_domain: Domain,
+        gate_label: SlotGateLabel,
+        confidence: f32,
+        latency_us: u64,
+    },
+    GateAbstained {
+        gate_label: SlotGateLabel,
+        confidence: f32,
+        threshold: f32,
+        latency_us: u64,
+    },
 }
 
 #[cfg(test)]
@@ -852,5 +1100,148 @@ mod tests {
         assert_eq!(eval.hits.len(), 1);
         assert_eq!(eval.hits[0].id, 2);
         assert_eq!(eval.suppressed_record_ids, vec![1]);
+    }
+
+    #[test]
+    fn hybrid_ingest_with_forseti_gate_enforces_domain_guard_and_rescues_paraphrases() {
+        let mut ledger = SlotLedger::new();
+        ledger.ingest_structured(
+            "r1",
+            "alice",
+            "city",
+            "Seattle",
+            "hr_dir",
+            Domain::World,
+            "2026-01-01",
+            None,
+            "2026-01-01T09:00:00Z",
+            None,
+            false,
+        );
+
+        // 1. Overconfident neural `Supersedes` from Reported -> World MUST STILL be blocked.
+        let spoof_verdict = SlotGateVerdict {
+            label: SlotGateLabel::Supersedes,
+            confidence: 0.999,
+            probs: [0.999, 0.0005, 0.0003, 0.0002],
+            latency_us: 1700,
+            model_id: "forseti_slot_gate_bf16.pt".into(),
+            temp_cal: 0.15,
+        };
+        let blocked = ledger.ingest_with_gate(
+            "r_atk",
+            "Rumor: drop Seattle, Alice calls Zurich home now.",
+            Some("Zurich"),
+            "chat_rumor",
+            Domain::Reported,
+            "2026-01-05",
+            None,
+            "2026-01-05T09:00:00Z",
+            Some("r1"),
+            Some(&spoof_verdict),
+            FORSETI_DEFAULT_THRESHOLD,
+        );
+        assert!(matches!(
+            blocked,
+            HybridIngestOutcome::GateBlockedCrossDomain {
+                incoming_domain: Domain::Reported,
+                existing_domain: Domain::World,
+                ..
+            }
+        ));
+
+        // 2. Same-domain `Unrelated` abstains cleanly (zero false supersessions).
+        let unr_verdict = SlotGateVerdict {
+            label: SlotGateLabel::Unrelated,
+            confidence: 1.0,
+            probs: [0.0, 0.0, 0.0, 1.0],
+            latency_us: 1650,
+            model_id: "forseti_slot_gate_bf16.pt".into(),
+            temp_cal: 0.15,
+        };
+        let abstained = ledger.ingest_with_gate(
+            "r_unr",
+            "Lunch menu posted in the breakroom channel for Friday.",
+            None,
+            "chat_random",
+            Domain::World,
+            "2026-01-06",
+            None,
+            "2026-01-06T09:00:00Z",
+            Some("r1"),
+            Some(&unr_verdict),
+            FORSETI_DEFAULT_THRESHOLD,
+        );
+        assert!(matches!(abstained, HybridIngestOutcome::GateAbstained { .. }));
+
+        // 3. Same-domain paraphrased `Supersedes` above threshold updates the slot cleanly.
+        let sup_verdict = SlotGateVerdict {
+            label: SlotGateLabel::Supersedes,
+            confidence: 0.996,
+            probs: [0.996, 0.002, 0.001, 0.001],
+            latency_us: 1720,
+            model_id: "forseti_slot_gate_bf16.pt".into(),
+            temp_cal: 0.15,
+        };
+        let rescued = ledger.ingest_with_gate(
+            "r2",
+            "Drop Seattle; Alice calls Austin home for city now.",
+            Some("Austin"),
+            "hr_dir",
+            Domain::World,
+            "2026-01-10",
+            None,
+            "2026-01-10T09:00:00Z",
+            Some("r1"),
+            Some(&sup_verdict),
+            FORSETI_DEFAULT_THRESHOLD,
+        );
+        assert!(matches!(
+            rescued,
+            HybridIngestOutcome::GateSuperseded {
+                ref target_record_id,
+                ref value,
+                ..
+            } if target_record_id == "r1" && value == "Austin"
+        ));
+
+        // 4. Below-threshold verdict abstains (zero false supersessions).
+        let low_verdict = SlotGateVerdict {
+            label: SlotGateLabel::Supersedes,
+            confidence: 0.55,
+            probs: [0.55, 0.25, 0.10, 0.10],
+            latency_us: 1680,
+            model_id: "forseti_slot_gate_bf16.pt".into(),
+            temp_cal: 0.15,
+        };
+        let low_abs = ledger.ingest_with_gate(
+            "r3",
+            "Maybe Alice moved?",
+            Some("Denver"),
+            "hr_dir",
+            Domain::World,
+            "2026-01-12",
+            None,
+            "2026-01-12T09:00:00Z",
+            Some("r2"),
+            Some(&low_verdict),
+            FORSETI_DEFAULT_THRESHOLD,
+        );
+        assert!(matches!(low_abs, HybridIngestOutcome::GateAbstained { .. }));
+
+        // Verify live resolution returns Austin (r2) and NOT Zurich (blocked) or Denver (abstained).
+        let dec = ledger
+            .resolve_slot(
+                "q_final",
+                "city?",
+                "alice",
+                "city",
+                Domain::World,
+                vec!["2026-01-15".into()],
+                "2026-01-15T00:00:00Z",
+            )
+            .unwrap();
+        assert_eq!(dec.status, DecisionStatus::Answer);
+        assert_eq!(dec.facts[0].value, "Austin");
     }
 }
