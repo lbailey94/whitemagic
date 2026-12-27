@@ -21,6 +21,7 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -36,9 +37,18 @@ from scipy.special import erf
 
 LABELS = ["supersedes", "confirms", "domain_guard", "unrelated"]
 EXPECTED_CKPT_SHA256 = "d12268d73ee460c1d3a752c6438b72251c3e28ad58166f526b60430766ff41d7"
-DEFAULT_CKPT = "/home/lucas/SharedWorkspace/drafts/hf_credits_exec_dec21/wave6b_forseti_out/forseti_slot_gate_bf16.pt"
-DEFAULT_GGUF = "/home/lucas/models/embedding/bge-small-en-v1.5-q8_0.gguf"
-DEFAULT_LLAMA_SERVER = "/home/lucas/.local/bin/llama-server"
+DEFAULT_CKPT = os.environ.get(
+    "WM_FORSETI_CKPT",
+    os.path.expanduser("~/SharedWorkspace/drafts/hf_credits_exec_dec21/wave6b_forseti_out/forseti_slot_gate_bf16.pt"),
+)
+DEFAULT_GGUF = os.environ.get(
+    "WM_EMBED_GGUF",
+    os.path.expanduser("~/models/embedding/bge-small-en-v1.5-q8_0.gguf"),
+)
+DEFAULT_LLAMA_SERVER = os.environ.get(
+    "WM_LLAMA_SERVER",
+    shutil.which("llama-server") or os.path.expanduser("~/.local/bin/llama-server"),
+)
 NEG_CUES = (
     "no longer", "instead", "scratch", "shifted", "moved", "migrated",
     "correction", "away from", "rather than", "transitioned", "cutover", "new ",

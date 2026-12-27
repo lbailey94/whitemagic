@@ -7,7 +7,7 @@
 //! - Slice D (30): Branch/commit switch supersession & contradiction/cycle resolution.
 //!
 //! SAFETY: Strictly isolated in an ephemeral `/tmp/wm_aml_mini_<pid>` directory;
-//! NEVER reads or mutates `/home/lucas/.local/share/whitemagic/gen3`.
+//! NEVER reads or mutates `~/.local/share/whitemagic/gen3`.
 
 use std::fs;
 use std::path::PathBuf;
