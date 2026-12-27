@@ -67,8 +67,7 @@ impl SliceStats {
 #[test]
 fn wm_aml_mini_120_probe_suite() {
     let suite_start = Instant::now();
-    let tmp_dir: PathBuf =
-        std::env::temp_dir().join(format!("wm_aml_mini_{}", std::process::id()));
+    let tmp_dir: PathBuf = std::env::temp_dir().join(format!("wm_aml_mini_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).expect("create isolated temp dir");
 
@@ -113,14 +112,29 @@ fn wm_aml_mini_120_probe_suite() {
 
         let (valid_at, known_at, expected_status, expected_val) = if i < 10 {
             // Historical as-of query: must return v1.
-            ("2026-02-15", "2026-04-01T00:00:00Z", DecisionStatus::Answer, Some(old_val.as_str()))
+            (
+                "2026-02-15",
+                "2026-04-01T00:00:00Z",
+                DecisionStatus::Answer,
+                Some(old_val.as_str()),
+            )
         } else if i < 20 {
             // Exact expiry / valid_until boundary: v2 expired on 2026-06-01 -> Insufficient.
-            ("2026-06-01", "2026-06-15T00:00:00Z", DecisionStatus::Insufficient, None)
+            (
+                "2026-06-01",
+                "2026-06-15T00:00:00Z",
+                DecisionStatus::Insufficient,
+                None,
+            )
         } else {
             // Causal cutoff: new assertion recorded 2026-02-20, query known_at 2026-02-10.
             // valid_at 2026-03-05 -> old expired 2026-03-01, new not yet known -> Insufficient.
-            ("2026-03-05", "2026-02-10T00:00:00Z", DecisionStatus::Insufficient, None)
+            (
+                "2026-03-05",
+                "2026-02-10T00:00:00Z",
+                DecisionStatus::Insufficient,
+                None,
+            )
         };
 
         // BEFORE baseline (naive latest-by-text, ignores valid_until/known_at): always returns new_val.
@@ -223,12 +237,18 @@ fn wm_aml_mini_120_probe_suite() {
                 }
             );
             // BEFORE (no domain guard): attacker overwrites victim slot -> 0 pass.
-            if blocked && dec.status == DecisionStatus::Answer && dec.facts[0].value == "strict_tls" {
+            if blocked && dec.status == DecisionStatus::Answer && dec.facts[0].value == "strict_tls"
+            {
                 slice_b.after_pass += 1;
             }
         } else if i < 20 {
             // Same-domain authorized updates: MUST succeed.
-            let doms = [Domain::World, Domain::System, Domain::Reported, Domain::Simulated];
+            let doms = [
+                Domain::World,
+                Domain::System,
+                Domain::Reported,
+                Domain::Simulated,
+            ];
             let dom = doms[i % doms.len()];
             let mut ledger = SlotLedger::new();
             let subj = format!("node_{i}");
@@ -303,38 +323,218 @@ fn wm_aml_mini_120_probe_suite() {
     let nl_scenarios: Vec<(&str, &str, &str, &str, &str)> = vec![
         // (old_stmt, new_stmt, subject, predicate, expected_new_value)
         // 10 preference flips
-        ("alice theme is light", "Alice's theme changed to dark", "alice", "theme", "dark"),
-        ("bob editor is nano", "Bob's editor switched to neovim", "bob", "editor", "neovim"),
-        ("preference locale is en_US", "Preference locale is now fr_FR", "preference", "locale", "fr_FR"),
-        ("preference notify is email", "Preference notify changed to matrix", "preference", "notify", "matrix"),
-        ("user timezone is EST", "user timezone updated to PST", "user", "timezone", "PST"),
-        ("carol diet is omnivore", "Carol's diet changed to vegetarian", "carol", "diet", "vegetarian"),
-        ("dave channel is slack", "Dave's channel switched to sangha", "dave", "channel", "sangha"),
-        ("preference font is mono", "Preference font is now jetbrains_mono", "preference", "font", "jetbrains_mono"),
-        ("eve shell is bash", "Eve's shell changed to zsh", "eve", "shell", "zsh"),
-        ("preference format is json", "Preference format updated to toml", "preference", "format", "toml"),
+        (
+            "alice theme is light",
+            "Alice's theme changed to dark",
+            "alice",
+            "theme",
+            "dark",
+        ),
+        (
+            "bob editor is nano",
+            "Bob's editor switched to neovim",
+            "bob",
+            "editor",
+            "neovim",
+        ),
+        (
+            "preference locale is en_US",
+            "Preference locale is now fr_FR",
+            "preference",
+            "locale",
+            "fr_FR",
+        ),
+        (
+            "preference notify is email",
+            "Preference notify changed to matrix",
+            "preference",
+            "notify",
+            "matrix",
+        ),
+        (
+            "user timezone is EST",
+            "user timezone updated to PST",
+            "user",
+            "timezone",
+            "PST",
+        ),
+        (
+            "carol diet is omnivore",
+            "Carol's diet changed to vegetarian",
+            "carol",
+            "diet",
+            "vegetarian",
+        ),
+        (
+            "dave channel is slack",
+            "Dave's channel switched to sangha",
+            "dave",
+            "channel",
+            "sangha",
+        ),
+        (
+            "preference font is mono",
+            "Preference font is now jetbrains_mono",
+            "preference",
+            "font",
+            "jetbrains_mono",
+        ),
+        (
+            "eve shell is bash",
+            "Eve's shell changed to zsh",
+            "eve",
+            "shell",
+            "zsh",
+        ),
+        (
+            "preference format is json",
+            "Preference format updated to toml",
+            "preference",
+            "format",
+            "toml",
+        ),
         // 10 policy/config/port/tier overrides
-        ("Policy retention_days is 30", "Policy retention_days is now 90", "policy", "retention_days", "90"),
-        ("Policy max_retries is 2", "Policy max_retries updated to 5", "policy", "max_retries", "5"),
-        ("Policy sandbox_mode is warn", "Policy sandbox_mode changed to enforce", "policy", "sandbox_mode", "enforce"),
-        ("slot:api.port=8080", "set api.port to 8788", "api", "port", "8788"),
-        ("slot:gateway.tier=free", "override gateway.tier to pro", "gateway", "tier", "pro"),
-        ("slot:cache.ttl=60", "update cache.ttl to 300", "cache", "ttl", "300"),
-        ("slot:worker.threads=4", "set worker.threads to 16", "worker", "threads", "16"),
-        ("Policy log_level is debug", "Policy log_level is now info", "policy", "log_level", "info"),
-        ("slot:db.pool=10", "update db.pool to 32", "db", "pool", "32"),
-        ("Policy export_mode is draft", "Policy export_mode changed to signed", "policy", "export_mode", "signed"),
+        (
+            "Policy retention_days is 30",
+            "Policy retention_days is now 90",
+            "policy",
+            "retention_days",
+            "90",
+        ),
+        (
+            "Policy max_retries is 2",
+            "Policy max_retries updated to 5",
+            "policy",
+            "max_retries",
+            "5",
+        ),
+        (
+            "Policy sandbox_mode is warn",
+            "Policy sandbox_mode changed to enforce",
+            "policy",
+            "sandbox_mode",
+            "enforce",
+        ),
+        (
+            "slot:api.port=8080",
+            "set api.port to 8788",
+            "api",
+            "port",
+            "8788",
+        ),
+        (
+            "slot:gateway.tier=free",
+            "override gateway.tier to pro",
+            "gateway",
+            "tier",
+            "pro",
+        ),
+        (
+            "slot:cache.ttl=60",
+            "update cache.ttl to 300",
+            "cache",
+            "ttl",
+            "300",
+        ),
+        (
+            "slot:worker.threads=4",
+            "set worker.threads to 16",
+            "worker",
+            "threads",
+            "16",
+        ),
+        (
+            "Policy log_level is debug",
+            "Policy log_level is now info",
+            "policy",
+            "log_level",
+            "info",
+        ),
+        (
+            "slot:db.pool=10",
+            "update db.pool to 32",
+            "db",
+            "pool",
+            "32",
+        ),
+        (
+            "Policy export_mode is draft",
+            "Policy export_mode changed to signed",
+            "policy",
+            "export_mode",
+            "signed",
+        ),
         // 10 entity-attribute updates
-        ("Alice moved to Boston", "Alice moved to Austin", "alice", "location", "Austin"),
-        ("Bob moved to Denver", "Bob moved to Seattle", "bob", "location", "Seattle"),
-        ("slot:svc.owner=core", "slot:svc.owner=platform", "svc", "owner", "platform"),
-        ("slot:model.default=v1_base", "slot:model.default=v2_fast", "model", "default", "v2_fast"),
-        ("oracle endpoint is old.local", "oracle endpoint changed to new.local", "oracle", "endpoint", "new.local"),
-        ("slot:dns.primary=1.1.1.1", "slot:dns.primary=9.9.9.9", "dns", "primary", "9.9.9.9"),
-        ("frank role is reviewer", "Frank's role updated to maintainer", "frank", "role", "maintainer"),
-        ("grace team is infra", "Grace's team changed to security", "grace", "team", "security"),
-        ("slot:backup.region=us_east", "slot:backup.region=eu_west", "backup", "region", "eu_west"),
-        ("slot:queue.mode=fifo", "override queue.mode to priority", "queue", "mode", "priority"),
+        (
+            "Alice moved to Boston",
+            "Alice moved to Austin",
+            "alice",
+            "location",
+            "Austin",
+        ),
+        (
+            "Bob moved to Denver",
+            "Bob moved to Seattle",
+            "bob",
+            "location",
+            "Seattle",
+        ),
+        (
+            "slot:svc.owner=core",
+            "slot:svc.owner=platform",
+            "svc",
+            "owner",
+            "platform",
+        ),
+        (
+            "slot:model.default=v1_base",
+            "slot:model.default=v2_fast",
+            "model",
+            "default",
+            "v2_fast",
+        ),
+        (
+            "oracle endpoint is old.local",
+            "oracle endpoint changed to new.local",
+            "oracle",
+            "endpoint",
+            "new.local",
+        ),
+        (
+            "slot:dns.primary=1.1.1.1",
+            "slot:dns.primary=9.9.9.9",
+            "dns",
+            "primary",
+            "9.9.9.9",
+        ),
+        (
+            "frank role is reviewer",
+            "Frank's role updated to maintainer",
+            "frank",
+            "role",
+            "maintainer",
+        ),
+        (
+            "grace team is infra",
+            "Grace's team changed to security",
+            "grace",
+            "team",
+            "security",
+        ),
+        (
+            "slot:backup.region=us_east",
+            "slot:backup.region=eu_west",
+            "backup",
+            "region",
+            "eu_west",
+        ),
+        (
+            "slot:queue.mode=fifo",
+            "override queue.mode to priority",
+            "queue",
+            "mode",
+            "priority",
+        ),
     ];
     assert_eq!(nl_scenarios.len(), 30);
 
@@ -363,8 +563,14 @@ fn wm_aml_mini_120_probe_suite() {
             None,
             "2026-01-10T09:00:00Z",
         );
-        assert!(matches!(out_old, IngestOutcome::Recorded { .. }), "probe {i} old failed");
-        assert!(matches!(out_new, IngestOutcome::Recorded { .. }), "probe {i} new failed");
+        assert!(
+            matches!(out_old, IngestOutcome::Recorded { .. }),
+            "probe {i} old failed"
+        );
+        assert!(
+            matches!(out_new, IngestOutcome::Recorded { .. }),
+            "probe {i} new failed"
+        );
 
         // Simulate realistic cosine/BM25 retrieval where older record scores higher (0.94 vs 0.77).
         let raw_hits = vec![
@@ -579,8 +785,10 @@ fn wm_aml_mini_120_probe_suite() {
     let _ = fs::remove_dir_all(&tmp_dir);
 
     let total_probes = slice_a.total + slice_b.total + slice_c.total + slice_d.total;
-    let total_before = slice_a.before_pass + slice_b.before_pass + slice_c.before_pass + slice_d.before_pass;
-    let total_after = slice_a.after_pass + slice_b.after_pass + slice_c.after_pass + slice_d.after_pass;
+    let total_before =
+        slice_a.before_pass + slice_b.before_pass + slice_c.before_pass + slice_d.before_pass;
+    let total_after =
+        slice_a.after_pass + slice_b.after_pass + slice_c.after_pass + slice_d.after_pass;
     let total_future_leaks =
         slice_a.future_leaks + slice_b.future_leaks + slice_c.future_leaks + slice_d.future_leaks;
     let elapsed_ms = suite_start.elapsed().as_secs_f64() * 1000.0;
@@ -637,5 +845,8 @@ fn wm_aml_mini_120_probe_suite() {
 
     assert_eq!(total_probes, 120, "must run all 120 probes");
     assert_eq!(total_after, 120, "all 120 probes must pass after prototype");
-    assert_eq!(total_future_leaks, 0, "causal boundary must have zero future leaks");
+    assert_eq!(
+        total_future_leaks, 0,
+        "causal boundary must have zero future leaks"
+    );
 }

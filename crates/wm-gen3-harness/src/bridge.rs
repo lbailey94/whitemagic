@@ -14676,7 +14676,11 @@ mod codemode_tests {
 
         let (s1, n1) = evaluate_action_surprisal(&unique_key, &unique_text);
         assert_eq!(s1.frequency_after, 1);
-        assert!(s1.normalized_surprise >= 0.45, "fresh key surprise={}", s1.normalized_surprise);
+        assert!(
+            s1.normalized_surprise >= 0.45,
+            "fresh key surprise={}",
+            s1.normalized_surprise
+        );
         assert!(s1.admit_memory);
         assert!(n1.is_novel);
         assert!(!n1.exact_duplicate);
@@ -14719,7 +14723,12 @@ mod codemode_tests {
         )
         .expect("session_record");
         assert!(rec["surprise"]["frequency_after"].as_u64().unwrap_or(0) >= 1);
-        assert!(rec["surprise"]["estimated_cardinality"].as_f64().unwrap_or(0.0) >= 1.0);
+        assert!(
+            rec["surprise"]["estimated_cardinality"]
+                .as_f64()
+                .unwrap_or(0.0)
+                >= 1.0
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -182,10 +182,7 @@ pub fn extract_slot(content: &str) -> Option<ExtractedSlot> {
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
             let is_explicit_update = supersedes.is_some()
-                || obj
-                    .get("update")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+                || obj.get("update").and_then(|v| v.as_bool()).unwrap_or(false);
             return Some(ExtractedSlot {
                 key: SlotKey::new(s, p),
                 value: v.trim().to_string(),
@@ -1172,7 +1169,10 @@ mod tests {
             Some(&unr_verdict),
             FORSETI_DEFAULT_THRESHOLD,
         );
-        assert!(matches!(abstained, HybridIngestOutcome::GateAbstained { .. }));
+        assert!(matches!(
+            abstained,
+            HybridIngestOutcome::GateAbstained { .. }
+        ));
 
         // 3. Same-domain paraphrased `Supersedes` above threshold updates the slot cleanly.
         let sup_verdict = SlotGateVerdict {

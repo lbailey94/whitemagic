@@ -523,13 +523,11 @@ fn evaluate_sim_records(
         let explicit_k4 = matches!(cat_marker.as_str(), "neither" | "agnostic" | "k4");
 
         if !target_key.is_empty() {
-            let entry = targets
-                .entry(target_key)
-                .or_insert_with(|| SimTargetAccum {
-                    sample_target: raw_target.to_string(),
-                    domain: domain.clone(),
-                    ..Default::default()
-                });
+            let entry = targets.entry(target_key).or_insert_with(|| SimTargetAccum {
+                sample_target: raw_target.to_string(),
+                domain: domain.clone(),
+                ..Default::default()
+            });
             if ev == "experiment" && status == "kept" {
                 entry.kept_count += 1;
             } else if (ev == "experiment" && matches!(status.as_str(), "failed" | "reverted"))
@@ -559,11 +557,7 @@ fn evaluate_sim_records(
     let mut evals = Vec::with_capacity(targets.len() + extra_evals.len());
     for (key, acc) in targets {
         // Skip targets that had neither kept/failed observations nor explicit Catuskoti markers
-        if acc.kept_count == 0
-            && acc.failed_count == 0
-            && !acc.explicit_k3
-            && !acc.explicit_k4
-        {
+        if acc.kept_count == 0 && acc.failed_count == 0 && !acc.explicit_k3 && !acc.explicit_k4 {
             continue;
         }
         let quad = build_sim_quadruple(&acc);
