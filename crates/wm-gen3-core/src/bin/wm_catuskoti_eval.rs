@@ -349,8 +349,8 @@ fn build_sim_quadruple(acc: &SimTargetAccum) -> EpistemicQuadruple {
         // Keep both streams above tau_evidence (0.50) and separated by >= 0.06
         // so EpistemicQuadruple::evaluate_status() cleanly resolves K3 rather than
         // abstaining on the near-equal diagonal boundary (epsilon = 0.05).
-        let mut pos = (0.72 + 0.04 * (acc.kept_count.max(1).min(5) as f32)).min(0.92);
-        let mut neg = (0.62 + 0.04 * (acc.failed_count.max(1).min(5) as f32)).min(0.84);
+        let mut pos = (0.72 + 0.04 * (acc.kept_count.clamp(1, 5) as f32)).min(0.92);
+        let mut neg = (0.62 + 0.04 * (acc.failed_count.clamp(1, 5) as f32)).min(0.84);
         if (pos - neg).abs() < 0.06 {
             if acc.kept_count >= acc.failed_count {
                 neg = (pos - 0.08).max(0.56);

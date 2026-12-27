@@ -126,7 +126,7 @@ pub fn can_supersede_domain(incoming: Domain, existing: Domain) -> bool {
 
 fn clean_value(raw: &str) -> String {
     raw.trim()
-        .trim_end_matches(|c: char| matches!(c, '.' | '!' | '?' | ';' | ','))
+        .trim_end_matches(['.', '!', '?', ';', ','])
         .trim()
         .to_string()
 }
