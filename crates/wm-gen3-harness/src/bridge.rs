@@ -38,7 +38,7 @@ use wm_gen3_core::mandala::{
     Signature, Signer, SigningKey, Verifier, VerifyingKey, resolve_or_create_mandala_gate_key,
 };
 use wm_gen3_core::mesh::{MeshClient, resolve_or_create_mesh_key};
-use wm_gen3_core::novelty_gate::{NoveltyDecision, NoveltyGate};
+use wm_gen3_core::novelty_gate::{NoveltyDecision, NoveltyGate, SurpriseGate, SurpriseObservation};
 use wm_gen3_core::ops::{
     ImportKind, RecallQuery, RememberItem, SessionCheckpoint, SessionContinuityView, SessionTurn,
     Substrate, compose_session_digest,
@@ -2270,13 +2270,32 @@ fn normalize_q34_args(target_route: &str, raw: &Value) -> Value {
     Value::Object(normalized)
 }
 
+static NOVELTY_GATE: OnceLock<Mutex<NoveltyGate>> = OnceLock::new();
+static SURPRISE_GATE: OnceLock<Mutex<SurpriseGate>> = OnceLock::new();
+
 fn evaluate_process_novelty(text: &str) -> NoveltyDecision {
-    static NOVELTY_GATE: OnceLock<Mutex<NoveltyGate>> = OnceLock::new();
     let gate = NOVELTY_GATE.get_or_init(|| Mutex::new(NoveltyGate::default()));
     match gate.lock() {
         Ok(mut g) => g.evaluate_and_record(text),
         Err(poisoned) => poisoned.into_inner().evaluate_and_record(text),
     }
+}
+
+fn observe_action_surprise(key: &[u8]) -> SurpriseObservation {
+    let gate = SURPRISE_GATE.get_or_init(|| Mutex::new(SurpriseGate::default()));
+    match gate.lock() {
+        Ok(mut g) => g.observe(key),
+        Err(poisoned) => poisoned.into_inner().observe(key),
+    }
+}
+
+fn evaluate_action_surprisal(
+    canonical_key: &str,
+    text: &str,
+) -> (SurpriseObservation, NoveltyDecision) {
+    let surprise = observe_action_surprise(canonical_key.as_bytes());
+    let novelty = evaluate_process_novelty(text);
+    (surprise, novelty)
 }
 
 /// Handle the `wm` meta-tool invocation with NLU thought routing, explicit route, or legacy action.
@@ -3071,7 +3090,7 @@ fn handle_memory_create(
                 .unwrap_or(0)
         });
     let content_hash = hex_encode(&Sha256::digest(content.as_bytes()));
-    let novelty = evaluate_process_novelty(content);
+    let (surprise, novelty) = evaluate_action_surprisal(&content_hash, content);
     let stuffing = score_with_stuffing_cap(&tokenize_adversarial_safe(content));
 
     Ok(json!({
@@ -3089,6 +3108,13 @@ fn handle_memory_create(
             "is_novel": novelty.is_novel,
             "exact_duplicate": novelty.exact_duplicate,
             "max_jaccard": novelty.max_jaccard,
+        },
+        "surprise": {
+            "frequency_after": surprise.frequency_after,
+            "estimated_cardinality": surprise.estimated_cardinality,
+            "surprise_bits": surprise.surprise_bits,
+            "normalized_surprise": surprise.normalized_surprise,
+            "admit_memory": surprise.admit_memory,
         },
         "stuffing_cap": {
             "cap": stuffing.cap,
@@ -5117,7 +5143,8 @@ fn handle_session_record(
 
     // Ingest into substrate only when novel so repetitive boilerplate turns
     // do not bloat recall indexes (Article 8 history stays in session_log.jsonl).
-    let novelty = evaluate_process_novelty(content);
+    let canonical_key = format!("session:{session_id}:{}", qualifier.unwrap_or("turn"));
+    let (surprise, novelty) = evaluate_action_surprisal(&canonical_key, content);
     let substrate_admitted = if novelty.is_novel {
         let source = match (agent_id, log_type) {
             (Some(agent), Some(log_type)) => format!("session:{session_id}:{agent}:{log_type}"),
@@ -5149,6 +5176,13 @@ fn handle_session_record(
             "exact_duplicate": novelty.exact_duplicate,
             "max_jaccard": novelty.max_jaccard,
             "substrate_admitted": substrate_admitted,
+        },
+        "surprise": {
+            "frequency_after": surprise.frequency_after,
+            "estimated_cardinality": surprise.estimated_cardinality,
+            "surprise_bits": surprise.surprise_bits,
+            "normalized_surprise": surprise.normalized_surprise,
+            "admit_memory": surprise.admit_memory,
         },
         "recorded_at": now
     }))
@@ -14626,6 +14660,66 @@ mod codemode_tests {
         )
         .expect("memory.read via search hit id");
         assert_eq!(via_search["record"]["record_id"], rec_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn surprise_gate_and_novelty_gate_wired_in_bridge() {
+        let unique_key = format!("skel:git:status:{}", Uuid::new_v4());
+        let unique_text = format!("SurpriseGate wiring verification {}", Uuid::new_v4());
+
+        // Seed background volume on another key so the fresh key has high relative surprisal.
+        for i in 0..20 {
+            let _ = observe_action_surprise(format!("bg:routine:{i}").as_bytes());
+        }
+
+        let (s1, n1) = evaluate_action_surprisal(&unique_key, &unique_text);
+        assert_eq!(s1.frequency_after, 1);
+        assert!(s1.normalized_surprise >= 0.45, "fresh key surprise={}", s1.normalized_surprise);
+        assert!(s1.admit_memory);
+        assert!(n1.is_novel);
+        assert!(!n1.exact_duplicate);
+
+        let mut last_s = s1.clone();
+        let mut last_n = n1;
+        for _ in 0..25 {
+            let (s_rep, n_rep) = evaluate_action_surprisal(&unique_key, &unique_text);
+            last_s = s_rep;
+            last_n = n_rep;
+        }
+        assert!(last_s.frequency_after >= 25);
+        assert!(last_s.normalized_surprise < s1.normalized_surprise);
+        assert!(last_n.exact_duplicate);
+        assert!(!last_n.is_novel);
+    }
+
+    #[test]
+    fn memory_create_and_session_record_emit_surprise_metrics() {
+        let (mut substrate, dir) = test_substrate("surprise-emit");
+        let unique_content = format!("Unique memory create surprise check {}", Uuid::new_v4());
+        let mem = execute_hybrid_tool_call(
+            "memory.create",
+            &json!({"content": unique_content, "galaxy": "default"}),
+            &mut substrate,
+            &dir,
+            false,
+            McpProfile::Full,
+        )
+        .expect("memory.create");
+        assert!(mem["surprise"]["frequency_after"].as_u64().unwrap_or(0) >= 1);
+        assert!(mem["surprise"]["normalized_surprise"].is_number());
+        assert!(mem["surprise"]["admit_memory"].is_boolean());
+
+        let rec = handle_session_record(
+            &json!({"session_id": format!("s-{}", Uuid::new_v4()), "content": format!("Turn surprise {}", Uuid::new_v4())}),
+            &mut substrate,
+            &dir,
+            false,
+        )
+        .expect("session_record");
+        assert!(rec["surprise"]["frequency_after"].as_u64().unwrap_or(0) >= 1);
+        assert!(rec["surprise"]["estimated_cardinality"].as_f64().unwrap_or(0.0) >= 1.0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
