@@ -86,8 +86,10 @@ impl Projection {
                     "projection: model artifacts missing in {cache_dir:?}; offline execution refuses network fetch"
                 ));
             }
+            let env = crate::forseti_gate::shared_ort_environment()?;
             let options =
                 fastembed::TextInitOptions::new(fastembed::EmbeddingModel::BGESmallENV15Q)
+                    .with_environment(env)
                     .with_cache_dir(cache_dir.to_path_buf())
                     .with_show_download_progress(false);
             let model = fastembed::TextEmbedding::try_new(options)

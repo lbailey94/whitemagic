@@ -5343,6 +5343,7 @@ dependencies = [
  "lmdb",
  "memchr",
  "model2vec-rs",
+ "ort",
  "proptest",
  "rayon",
  "regex",
