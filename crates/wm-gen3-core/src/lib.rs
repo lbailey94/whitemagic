@@ -49,6 +49,7 @@ pub mod evidence;
 pub mod factory;
 pub mod field;
 pub mod firebreak;
+pub mod forseti_gate;
 pub mod ganying;
 pub mod gen1_gems;
 pub mod geometry;
@@ -166,6 +167,13 @@ pub use branch_supersession::{
     evaluate_branch_hits, extract_branch_tag,
 };
 pub use factory::{FactoryAdjudication, FactoryCandidate, SoftwareFactory, SoftwareFactoryConfig};
+pub use forseti_gate::{
+    FORSETI_DEFAULT_TEMP_CAL, FORSETI_EMBED_DIM, FORSETI_INPUT_DIM, FORSETI_LABELS,
+    FORSETI_LEX_DIM, build_forseti_feature_vector, default_forseti_onnx_path,
+    forseti_lexical_features, softmax_temperature, verdict_from_logits,
+};
+#[cfg(any(feature = "forseti-onnx", feature = "fastembed"))]
+pub use forseti_gate::{ForsetiSlotGateEngine, shared_ort_environment};
 pub use novelty_gate::{
     CountMinSketch, HyperLogLog14, NoveltyDecision, NoveltyGate, SurpriseGate, SurpriseObservation,
 };
