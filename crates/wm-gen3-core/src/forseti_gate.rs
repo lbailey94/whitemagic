@@ -493,10 +493,20 @@ mod tests {
             cases: Vec<ParityCase>,
         }
 
-        let onnx_path = default_forseti_onnx_path()
-            .expect("forseti_slot_gate_f32.onnx must exist locally (or set WM_FORSETI_ONNX)");
-        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/forseti_parity_vectors.json");
+        let fixture_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let fixture_onnx = fixture_dir.join("forseti_slot_gate_f32.onnx");
+        let onnx_path = std::env::var("WM_FORSETI_ONNX")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| fixture_onnx.is_file().then_some(fixture_onnx))
+            .or_else(default_forseti_onnx_path)
+            .expect(
+                "forseti_slot_gate_f32.onnx must exist in tests/fixtures/, locally, or via WM_FORSETI_ONNX",
+            );
+        let fixture_path = fixture_dir.join("forseti_parity_vectors.json");
         let fixture_raw =
             std::fs::read_to_string(&fixture_path).expect("read forseti_parity_vectors.json");
         let fixture: ParityFixture =
@@ -529,8 +539,8 @@ mod tests {
             let single = engine
                 .score_features(&batch[idx])
                 .expect("single-sample ort inference");
-            for c in 0..4 {
-                max_logit_diff = max_logit_diff.max((rust_logits[c] - case.numpy_logits[c]).abs());
+            for (c, &rust_logit) in rust_logits.iter().enumerate() {
+                max_logit_diff = max_logit_diff.max((rust_logit - case.numpy_logits[c]).abs());
                 max_prob_diff = max_prob_diff.max((single.probs[c] - case.numpy_probs[c]).abs());
             }
             let expected_lbl = match case.expected_label.as_str() {
