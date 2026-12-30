@@ -6902,17 +6902,10 @@ impl Substrate {
         let scan_depth = 5000usize.min(n);
         let target_limit = limit.max(1);
 
-        let mut matches: Vec<crate::evidence::EvidenceRecord> = Vec::new();
-        for id in (n.saturating_sub(scan_depth)..=n).rev() {
-            if let Ok(Some(record)) = self.store.get_record(id as u64) {
-                if record.source().starts_with(&prefix) {
-                    matches.push(record);
-                    if matches.len() >= target_limit {
-                        break;
-                    }
-                }
-            }
-        }
+        let matches = self
+            .store
+            .scan_records_by_source_prefix(&prefix, scan_depth, target_limit)
+            .unwrap_or_default();
 
         let mut views = Vec::new();
         for record in matches {
