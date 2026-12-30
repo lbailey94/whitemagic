@@ -356,13 +356,162 @@ impl Prng {
     }
 }
 
+/// Returns `true` when opt-in dream hygiene filtering and un-compressed utility scoring
+/// are enabled via `WM_DREAM_HYGIENE=1` (or `true`).
+#[must_use]
+pub fn dream_hygiene_enabled() -> bool {
+    std::env::var("WM_DREAM_HYGIENE")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+/// Returns `true` if a substrate record should be skipped by pre-sample dream hygiene
+/// (hard-noise telemetry/tool blobs, benchmark fixtures, binary/delimiter stubs, or
+/// `dream_consolidation` ouroboros outputs).
+#[must_use]
+pub fn is_dream_hygiene_noise(content: &str, source: &str) -> bool {
+    if source.trim() == "dream_consolidation" {
+        return true;
+    }
+
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    if trimmed.contains('\u{FFFD}')
+        || trimmed
+            .bytes()
+            .any(|b| b < 0x20 && !matches!(b, b'\n' | b'\r' | b'\t'))
+    {
+        return true;
+    }
+
+    if trimmed.chars().filter(|c| c.is_alphanumeric()).count() < 4 {
+        return true;
+    }
+
+    const HARD_NOISE_PREFIXES: &[&str] = &[
+        "{\"type\":",
+        "{\"actuation\":",
+        "{\"bridge\":",
+        "{\"callID\":",
+        "Opencode Tool [",
+        "Opencode Patch committed",
+        "Opencode Reasoning:",
+        "== MESSAGE ",
+        "Gen1 [v26:state:",
+        "Gen1 Galaxy [",
+        "local_relation(",
+        "bridge_relation(",
+    ];
+    if HARD_NOISE_PREFIXES.iter().any(|p| trimmed.starts_with(p)) {
+        return true;
+    }
+
+    const HARD_NOISE_SUBSTRINGS: &[&str] = &[
+        "test content for indexing/benchmarking",
+        "test content for indexing",
+        "unique benchmark test",
+        "locomo_bench",
+    ];
+    HARD_NOISE_SUBSTRINGS.iter().any(|s| trimmed.contains(s))
+}
+
+fn endpoint_signal_density(text: &str) -> f32 {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.starts_with("Record #") {
+        return 0.25;
+    }
+    let total_chars = trimmed.chars().count().max(1) as f32;
+    let alnum_chars = trimmed.chars().filter(|c| c.is_alphanumeric()).count() as f32;
+    let alnum_ratio = (alnum_chars / total_chars).clamp(0.0, 1.0);
+
+    let mut unique_tokens = std::collections::BTreeSet::new();
+    for raw in trimmed.split(|c: char| !c.is_alphanumeric()) {
+        if raw.len() >= 3 {
+            unique_tokens.insert(raw.to_ascii_lowercase());
+        }
+    }
+    let token_richness = (unique_tokens.len() as f32 / 6.0).clamp(0.0, 1.0);
+    let length_score = (total_chars / 40.0).clamp(0.0, 1.0);
+
+    (0.35 * alnum_ratio + 0.40 * token_richness + 0.25 * length_score).clamp(0.15, 0.98)
+}
+
+fn lexical_distance(source_id: u64, a: &str, target_id: u64, b: &str) -> f32 {
+    if source_id == target_id || a.trim() == b.trim() {
+        return 0.05;
+    }
+    let tokenize = |s: &str| -> std::collections::BTreeSet<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() >= 2)
+            .map(|w| w.to_ascii_lowercase())
+            .collect()
+    };
+    let set_a = tokenize(a);
+    let set_b = tokenize(b);
+    let union = set_a.union(&set_b).count();
+    if union == 0 {
+        return 0.05;
+    }
+    let inter = set_a.intersection(&set_b).count();
+    (1.0 - (inter as f32 / union as f32)).clamp(0.05, 1.0)
+}
+
+/// Grounded lexical/diversity scoring for `(coherence, compression, novelty)` when
+/// `WM_DREAM_HYGIENE=1` is active, replacing narrow `[0.90, 0.98]` PRNG saturation.
+#[must_use]
+pub fn score_dream_hygiene_components(
+    source_id: u64,
+    source_summary: &str,
+    target_id: u64,
+    target_summary: &str,
+    is_counterfactual: bool,
+    repeat_count: usize,
+) -> (f32, f32, f32) {
+    let d_src = endpoint_signal_density(source_summary);
+    let d_tgt = endpoint_signal_density(target_summary);
+    let avg_density = 0.5 * (d_src + d_tgt);
+    let dist = lexical_distance(source_id, source_summary, target_id, target_summary);
+    let redundancy = 1.0 / (1.0 + 0.35 * repeat_count.saturating_sub(1) as f32);
+
+    let cf_scale = if is_counterfactual { 0.90 } else { 1.0 };
+    let coherence = (avg_density * cf_scale * redundancy).clamp(0.15, 0.98);
+    let compression = ((0.45 * avg_density + 0.55 * dist) * redundancy).clamp(0.15, 0.98);
+    let novelty = ((0.30 * avg_density + 0.70 * dist) * redundancy).clamp(0.15, 0.98);
+    (coherence, compression, novelty)
+}
+
 /// Executes an incubation epoch under the given regime and mode.
+///
+/// Set `WM_DREAM_HYGIENE=1` to enable pre-sample hard-noise filtering and
+/// un-compressed grounded utility scoring.
 pub fn execute_incubation_epoch(
     mode: IncubationMode,
     regime: &RegimeVector,
     budget_steps: usize,
     substrate: &mut Substrate,
     seed: u64,
+) -> IncubationTelemetry {
+    execute_incubation_epoch_with_hygiene(
+        mode,
+        regime,
+        budget_steps,
+        substrate,
+        seed,
+        dream_hygiene_enabled(),
+    )
+}
+
+/// Executes an incubation epoch with explicit hygiene-mode control.
+pub fn execute_incubation_epoch_with_hygiene(
+    mode: IncubationMode,
+    regime: &RegimeVector,
+    budget_steps: usize,
+    substrate: &mut Substrate,
+    seed: u64,
+    hygiene: bool,
 ) -> IncubationTelemetry {
     let start = Instant::now();
     let mut prng = Prng::new(seed);
@@ -403,6 +552,12 @@ pub fn execute_incubation_epoch(
         while sample.len() < sample_target && (id as usize) < total_records {
             if let Ok(Some(r)) = substrate.store().get_record(id) {
                 let text = r.content();
+                if hygiene
+                    && (is_dream_hygiene_noise(text, r.source()) || noise_class(text).is_some())
+                {
+                    id += stride as u64;
+                    continue;
+                }
                 let first_line = text.lines().next().unwrap_or("term").trim();
                 let term = first_line
                     .split_whitespace()
@@ -501,9 +656,17 @@ pub fn execute_incubation_epoch(
             )
         };
 
-        *concept_frequency
+        let freq_entry = concept_frequency
             .entry(synthetic_concept.clone())
-            .or_insert(0) += 1;
+            .or_insert(0);
+        *freq_entry += 1;
+        let repeat_count = *freq_entry;
+
+        let endpoints_clean = noise_class(&source_node.2).is_none()
+            && noise_class(&target_node.2).is_none()
+            && (!hygiene
+                || (!is_dream_hygiene_noise(&source_node.2, "")
+                    && !is_dream_hygiene_noise(&target_node.2, "")));
 
         let candidate = if mode == IncubationMode::ShamDreaming {
             // Sham dreaming: random noise generation without coherent compression
@@ -524,13 +687,25 @@ pub fn execute_incubation_epoch(
             }
         } else {
             // Genuine dreaming: structured synthesis with genuine compression
-            let coherence = if is_counterfactual {
-                prng.next_f32(0.60, 0.85) // Counterfactuals maintain paraconsistent tension
+            let (coherence, compression, novelty) = if hygiene {
+                score_dream_hygiene_components(
+                    source_node.0,
+                    &source_node.2,
+                    target_node.0,
+                    &target_node.2,
+                    is_counterfactual,
+                    repeat_count,
+                )
             } else {
-                prng.next_f32(0.75, 0.98)
+                let coherence = if is_counterfactual {
+                    prng.next_f32(0.60, 0.85) // Counterfactuals maintain paraconsistent tension
+                } else {
+                    prng.next_f32(0.75, 0.98)
+                };
+                let compression = prng.next_f32(0.65, 0.95);
+                let novelty = prng.next_f32(0.50, 0.95);
+                (coherence, compression, novelty)
             };
-            let compression = prng.next_f32(0.65, 0.95);
-            let novelty = prng.next_f32(0.50, 0.95);
 
             let relation_types = [
                 "ArchitecturalSymmetry",
@@ -650,8 +825,8 @@ pub fn execute_incubation_epoch(
         evaluated_count += 1;
         let utility = candidate.utility_potential();
 
-        // Constitutional filter: check for raw noise or malformed content
-        let constitution_valid = noise_class(&candidate.content).is_none();
+        // Constitutional filter: verify endpoints before wrapping AND wrapped candidate content
+        let constitution_valid = endpoints_clean && noise_class(&candidate.content).is_none();
 
         // BEAT 4: COMMIT (Gated physical boundary: P(Commit | dream) << P(volatile))
         let threshold = if mode == IncubationMode::ShamDreaming {
@@ -2391,6 +2566,170 @@ mod tests {
             "final rank {} exceeded budget {}",
             receipt.rank_after_reclamation,
             receipt.max_rank_budget
+        );
+    }
+
+    #[test]
+    fn test_dream_hygiene_noise_and_ouroboros_filter() {
+        let hard_noise_samples = [
+            r#"{"type":"tool_use","name":"bash"}"#,
+            r#"{"actuation":"click","x":10}"#,
+            r#"{"bridge":"rpc","ok":true}"#,
+            r#"{"callID":"call_123","status":"done"}"#,
+            "Opencode Tool [read_file] path=/tmp/a",
+            "Opencode Patch committed sha=deadbeef",
+            "Gen1 [v26:state:active] telemetry",
+            "Gen1 Galaxy [codex]: {\"id\":1}",
+            "This is test content for indexing/benchmarking only",
+            "eval fixture locomo_bench_v2 item 9",
+            "local_relation(a -> b) [CausalDependency]: x",
+            "bridge_relation(a -> b) [ArchitecturalSymmetry]: y",
+            "---",
+            "bad\u{FFFD}zlib",
+        ];
+        for sample in hard_noise_samples {
+            assert!(
+                is_dream_hygiene_noise(sample, "operator:cli"),
+                "expected hard noise to be filtered: {sample}"
+            );
+        }
+
+        // Ouroboros prevention: dream_consolidation source is always skipped
+        assert!(is_dream_hygiene_noise(
+            "Clean architectural invariant about Landlock LSM",
+            "dream_consolidation"
+        ));
+
+        // Clean domain records pass
+        assert!(!is_dream_hygiene_noise(
+            "Kernel Landlock LSM deterministic boundary enforcement",
+            "operator:cli"
+        ));
+    }
+
+    #[test]
+    fn test_dream_hygiene_incubation_blocks_noise_and_ouroboros() {
+        let (mut substrate, _s, _j) = crate::pulse::make_temp_substrate("dream_hygiene_filter");
+        let items = vec![
+            RememberItem {
+                content: r#"{"callID":"c1","tool":"grep"}"#.into(),
+                source: "opencode:tool".into(),
+                kind: ImportKind::Reported,
+            },
+            RememberItem {
+                content: "Opencode Tool [bash] ls -la".into(),
+                source: "opencode:tool".into(),
+                kind: ImportKind::Reported,
+            },
+            RememberItem {
+                content: "Gen1 [v26:state:idle] heartbeat".into(),
+                source: "gen1:telemetry".into(),
+                kind: ImportKind::System,
+            },
+            RememberItem {
+                content: "Clean prior dream insight recycled".into(),
+                source: "dream_consolidation".into(),
+                kind: ImportKind::Simulated,
+            },
+            RememberItem {
+                content: "Kernel Landlock LSM deterministic boundary enforcement".into(),
+                source: "operator:cli".into(),
+                kind: ImportKind::Reported,
+            },
+            RememberItem {
+                content: "Roaring bitmap inverted index latency optimization".into(),
+                source: "operator:cli".into(),
+                kind: ImportKind::Reported,
+            },
+        ];
+        let _ = substrate.remember_batch(&items);
+
+        let telemetry = execute_incubation_epoch_with_hygiene(
+            IncubationMode::GenuineDreaming,
+            &RegimeVector::deep_dream(0.0),
+            12,
+            &mut substrate,
+            42,
+            true,
+        );
+
+        for ins in &telemetry.committed_insights {
+            assert!(
+                !ins.hypothesis.contains("callID")
+                    && !ins.hypothesis.contains("Opencode Tool")
+                    && !ins.hypothesis.contains("Gen1 [v26:state:")
+                    && !ins.hypothesis.contains("Clean prior dream insight"),
+                "noise/ouroboros leaked into committed insight: {}",
+                ins.hypothesis
+            );
+        }
+    }
+
+    #[test]
+    fn test_dream_hygiene_utility_score_uncompression() {
+        let cases = [
+            // High-signal distinct pair -> >= 0.85
+            (
+                1u64,
+                "Kernel Landlock LSM deterministic boundary enforcement",
+                2u64,
+                "Roaring bitmap inverted index latency optimization",
+                false,
+                1usize,
+            ),
+            // High-signal counterfactual distinct pair
+            (
+                3u64,
+                "IETF SCITT cryptographic receipt verification pipeline",
+                4u64,
+                "Noncommutative holographic memory projection tensor",
+                true,
+                1usize,
+            ),
+            // Medium-signal overlapping pair
+            (
+                5u64,
+                "Memory store indexing latency",
+                6u64,
+                "Memory store compaction",
+                false,
+                1usize,
+            ),
+            // Low-signal stub / repeated / self-pair
+            (7u64, "ok test", 7u64, "ok test", false, 3usize),
+            (8u64, "Record #8", 9u64, "Record #9", true, 2usize),
+        ];
+
+        let scores: Vec<f32> = cases
+            .iter()
+            .map(|(sid, s, tid, t, cf, rep)| {
+                let (coh, comp, nov) =
+                    score_dream_hygiene_components(*sid, s, *tid, t, *cf, *rep);
+                0.40 * coh + 0.35 * comp + 0.25 * nov
+            })
+            .collect();
+
+        assert!(
+            scores[0] >= 0.85,
+            "high-signal distinct pair must score >= 0.85, got {}",
+            scores[0]
+        );
+        assert!(
+            scores[3] < 0.50,
+            "low-signal self-pair must score < 0.50, got {}",
+            scores[3]
+        );
+
+        let mean = scores.iter().sum::<f32>() / scores.len() as f32;
+        let var = scores
+            .iter()
+            .map(|x| (x - mean) * (x - mean))
+            .sum::<f32>()
+            / scores.len() as f32;
+        let stdev = var.sqrt();
+        assert!(
+            stdev >= 0.08,
+            "expected un-compressed utility stdev >= 0.08 on mixed-quality inputs, got {stdev:.4} (scores={scores:?})"
         );
     }
 }
