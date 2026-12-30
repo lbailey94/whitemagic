@@ -1,11 +1,54 @@
 use rusqlite::{Connection, Result};
+use std::fmt::Write as _;
 use std::path::Path;
 
-/// Open or initialize the companion tacit vault SQLite database.
-pub fn open_vault_db<P: AsRef<Path>>(path: P) -> Result<Connection> {
-    let conn = Connection::open(path)?;
+/// HKDF info string for the SQLCipher Tacit Vault DEK.
+pub const VAULT_DEK_INFO: &str = "wm/vault-dek/v1/tacit_vault";
 
-    // Configure high-performance PRAGMAs
+/// Derive a 256-bit SQLCipher DEK from raw root key material via HKDF-SHA256.
+#[must_use]
+pub fn derive_vault_dek(root_key: &[u8]) -> [u8; 32] {
+    wm_gen3_core::kdf::hkdf32(root_key, VAULT_DEK_INFO)
+}
+
+/// Derive a 256-bit SQLCipher DEK from canonical env/config key material.
+#[must_use]
+pub fn derive_vault_dek_from_material(material: &str) -> [u8; 32] {
+    let root = wm_gen3_core::kdf::root_bytes(material);
+    derive_vault_dek(&root)
+}
+
+/// Derive a 256-bit SQLCipher DEK from an unlocked `AtRestState` record-scope DEK.
+#[must_use]
+pub fn derive_vault_dek_from_at_rest(
+    state: &wm_gen3_core::at_rest::AtRestState,
+) -> Option<[u8; 32]> {
+    state
+        .galaxy_dek(wm_gen3_core::at_rest::RECORD_SCOPE)
+        .map(|scope_dek| derive_vault_dek(scope_dek))
+}
+
+/// Apply a raw 256-bit SQLCipher key and fail closed if the database cannot be decrypted.
+pub fn apply_sqlcipher_key(conn: &Connection, dek: &[u8; 32]) -> Result<()> {
+    let mut hex = String::with_capacity(64);
+    for b in dek {
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    conn.execute_batch(&format!("PRAGMA key = \"x'{hex}'\";"))?;
+    conn.query_row("SELECT count(*) FROM sqlite_master;", [], |r| r.get::<_, i64>(0))?;
+    Ok(())
+}
+
+/// Open or initialize an encrypted companion tacit vault SQLCipher database.
+pub fn open_encrypted_vault_db<P: AsRef<Path>>(path: P, dek: &[u8; 32]) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    apply_sqlcipher_key(&conn, dek)?;
+    configure_vault_pragmas(&conn)?;
+    init_vault_schema(&conn)?;
+    Ok(conn)
+}
+
+fn configure_vault_pragmas(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         r#"
         PRAGMA journal_mode = WAL;
@@ -15,8 +58,13 @@ pub fn open_vault_db<P: AsRef<Path>>(path: P) -> Result<Connection> {
         PRAGMA cache_size = -65536;
         PRAGMA foreign_keys = ON;
         "#,
-    )?;
+    )
+}
 
+/// Open or initialize the companion tacit vault SQLite database.
+pub fn open_vault_db<P: AsRef<Path>>(path: P) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    configure_vault_pragmas(&conn)?;
     init_vault_schema(&conn)?;
     Ok(conn)
 }

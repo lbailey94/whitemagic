@@ -450,3 +450,163 @@ fn test_shm_bridge_roundtrip() {
         libc::shm_unlink(c_name.as_ptr());
     }
 }
+
+#[test]
+fn test_sqlcipher_encrypted_vault_roundtrip_and_fail_closed() {
+    use std::io::Read;
+    use wm_gen3_vault::schema::{derive_vault_dek_from_material, open_encrypted_vault_db};
+
+    let dir = tempdir().expect("temp dir");
+    let dek = derive_vault_dek_from_material(
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    );
+    let wrong_dek = derive_vault_dek_from_material(
+        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+    );
+    assert_ne!(dek, wrong_dek);
+
+    let db_path = dir.path().join("encrypted_tacit_vault.db");
+    {
+        let conn = open_encrypted_vault_db(&db_path, &dek).expect("open encrypted vault");
+        conn.execute(
+            "INSERT INTO vault_sessions (session_id, title, time_created, time_updated, total_messages, total_turns)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params!["enc_s1", "SQLCipher Gate", 1000, 1000, 1, 1],
+        )
+        .expect("insert session");
+        conn.execute(
+            "INSERT INTO vault_chunks (chunk_id, session_id, tier, start_seq, end_seq, token_count, content_hash, chunk_text, time_created)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![
+                "enc_c1",
+                "enc_s1",
+                0,
+                1,
+                1,
+                8,
+                "hash1",
+                "Encrypted SQLCipher HKDF DEK verification roundtrip",
+                1000
+            ],
+        )
+        .expect("insert chunk");
+        conn.execute(
+            "INSERT INTO vault_fts (chunk_id, session_id, tier, chunk_text) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                "enc_c1",
+                "enc_s1",
+                0,
+                "Encrypted SQLCipher HKDF DEK verification roundtrip"
+            ],
+        )
+        .expect("insert fts");
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .expect("checkpoint");
+    }
+
+    // 1. Verify ciphertext header != "SQLite format 3\0"
+    let mut header = [0u8; 16];
+    let mut f = std::fs::File::open(&db_path).expect("open raw db file");
+    f.read_exact(&mut header).expect("read 16-byte header");
+    assert_ne!(&header, b"SQLite format 3\0", "Ciphertext header must not be plaintext SQLite");
+
+    // 2. Reject plaintext open without key (fail-closed)
+    let plain_conn = Connection::open(&db_path).expect("sqlite handle");
+    let plain_query = plain_conn.query_row("SELECT count(*) FROM vault_sessions;", [], |r| {
+        r.get::<_, i64>(0)
+    });
+    assert!(plain_query.is_err(), "Plaintext open must fail on encrypted vault");
+
+    // 3. Reject wrong key (fail-closed)
+    let wrong_open = open_encrypted_vault_db(&db_path, &wrong_dek);
+    assert!(wrong_open.is_err(), "Wrong HKDF DEK must fail closed");
+
+    // 4. Re-open with valid key and verify round-trip
+    let valid_conn = open_encrypted_vault_db(&db_path, &dek).expect("reopen with valid dek");
+    let title: String = valid_conn
+        .query_row(
+            "SELECT title FROM vault_sessions WHERE session_id = 'enc_s1'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read encrypted session");
+    assert_eq!(title, "SQLCipher Gate");
+}
+
+#[test]
+fn test_sqlcipher_fts5_and_vector_search_under_200ms() {
+    use std::time::Instant;
+    use wm_gen3_vault::schema::{derive_vault_dek_from_material, open_encrypted_vault_db};
+
+    let Some(model_dir) = system05_model_dir() else {
+        return;
+    };
+
+    let dir = tempdir().expect("temp dir");
+    let db_path = dir.path().join("encrypted_bench.db");
+    let vec_path = dir.path().join("encrypted_bench_vectors.bin");
+    let dek = derive_vault_dek_from_material(
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    );
+
+    let conn = open_encrypted_vault_db(&db_path, &dek).expect("open encrypted bench db");
+    conn.execute(
+        "INSERT INTO vault_sessions (session_id, title, time_created, time_updated, total_messages, total_turns)
+         VALUES ('bench_s1', 'Benchmark Session', 1000, 1000, 100, 100)",
+        [],
+    )
+    .expect("insert session");
+
+    let organ = Arc::new(System05::new(&model_dir));
+    organ.ensure_loaded().expect("preload system05 for search bench");
+    let mut chunk_ids = Vec::with_capacity(100);
+    let mut texts = Vec::with_capacity(100);
+    for i in 0..100 {
+        let cid = format!("bench_c_{i:03}");
+        let txt = if i == 42 {
+            "SQLCipher HKDF DEK Landlock ABI verification benchmark target".to_string()
+        } else {
+            format!("Synthetic continuity chunk {i} covering kernel sandboxing and memory")
+        };
+        conn.execute(
+            "INSERT INTO vault_chunks (chunk_id, session_id, tier, start_seq, end_seq, token_count, content_hash, chunk_text, time_created)
+             VALUES (?1, 'bench_s1', 0, ?2, ?2, 10, 'h', ?3, 1000)",
+            rusqlite::params![cid, i as i64, txt],
+        )
+        .expect("insert bench chunk");
+        conn.execute(
+            "INSERT INTO vault_fts (chunk_id, session_id, tier, chunk_text) VALUES (?1, 'bench_s1', 0, ?2)",
+            rusqlite::params![cid, txt],
+        )
+        .expect("insert bench fts");
+        chunk_ids.push(cid);
+        texts.push(txt);
+    }
+
+    let embedder =
+        wm_gen3_vault::embedder::VaultEmbedder::new(Some(model_dir)).expect("vault embedder");
+    let vecs = embedder.encode_batch(&texts).expect("encode batch");
+    wm_gen3_vault::embedder::VaultEmbedder::write_vector_file(
+        &vec_path,
+        &vecs,
+        embedder.dimension(),
+    )
+    .expect("write vector file");
+
+    let engine = TacitVaultEngine::new(organ, conn, Some(&vec_path), chunk_ids)
+        .expect("create encrypted TacitVaultEngine");
+
+    let t0 = Instant::now();
+    let results = engine
+        .recall_associative("SQLCipher HKDF Landlock ABI", 5)
+        .expect("recall_associative");
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!("[SQLCipher Bench] encrypted FTS5+vector recall_associative elapsed_ms={elapsed_ms:.2}");
+
+    assert!(!results.is_empty(), "Expected hybrid FTS5+vector results");
+    assert_eq!(results[0].chunk_id, "bench_c_042");
+    assert!(
+        elapsed_ms < 200.0,
+        "Encrypted FTS5+vector search took {elapsed_ms:.2}ms (must be <200ms)"
+    );
+}
