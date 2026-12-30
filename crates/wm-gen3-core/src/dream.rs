@@ -2703,8 +2703,7 @@ mod tests {
         let scores: Vec<f32> = cases
             .iter()
             .map(|(sid, s, tid, t, cf, rep)| {
-                let (coh, comp, nov) =
-                    score_dream_hygiene_components(*sid, s, *tid, t, *cf, *rep);
+                let (coh, comp, nov) = score_dream_hygiene_components(*sid, s, *tid, t, *cf, *rep);
                 0.40 * coh + 0.35 * comp + 0.25 * nov
             })
             .collect();
@@ -2721,11 +2720,7 @@ mod tests {
         );
 
         let mean = scores.iter().sum::<f32>() / scores.len() as f32;
-        let var = scores
-            .iter()
-            .map(|x| (x - mean) * (x - mean))
-            .sum::<f32>()
-            / scores.len() as f32;
+        let var = scores.iter().map(|x| (x - mean) * (x - mean)).sum::<f32>() / scores.len() as f32;
         let stdev = var.sqrt();
         assert!(
             stdev >= 0.08,
