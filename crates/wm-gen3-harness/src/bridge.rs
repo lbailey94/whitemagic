@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
@@ -4973,7 +4973,14 @@ fn collect_related_crystals(
     active_track: Option<&str>,
     checkpoint_rec_id: Option<u64>,
 ) -> Vec<Value> {
-    let records = substrate.store().iter_records().unwrap_or_default();
+    let record_count = substrate.store().record_count().unwrap_or(0);
+    let records = substrate
+        .store()
+        .scan_records_by_source_prefix("corpus:codex:session_crystal:", record_count, record_count)
+        .unwrap_or_default();
+    if records.is_empty() {
+        return Vec::new();
+    }
     let linked_to_cp: HashSet<u64> = checkpoint_rec_id
         .map(|cp_id| {
             substrate
@@ -4996,7 +5003,7 @@ fn collect_related_crystals(
         .unwrap_or_default();
 
     let mut crystals = Vec::new();
-    for rec in records.iter().rev() {
+    for rec in &records {
         let src = rec.source();
         if !src.starts_with("corpus:codex:session_crystal:") {
             continue;
@@ -5140,6 +5147,7 @@ fn handle_session_record(
     {
         let _ = writeln!(file, "{entry}");
     }
+    invalidate_continuity_snapshot(store_path);
 
     // Ingest into substrate only when novel so repetitive boilerplate turns
     // do not bloat recall indexes (Article 8 history stays in session_log.jsonl).
@@ -5354,6 +5362,517 @@ fn resolve_continuity_session_lane(
     }
 }
 
+const CONTINUITY_SNAPSHOT_FILE: &str = "continuity_snapshot.json";
+const CONTINUITY_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+const CONTINUITY_SNAPSHOT_MAX_ENTRIES: usize = 16;
+const CONTINUITY_SNAPSHOT_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ContinuityFingerprint {
+    schema_version: u32,
+    record_count: usize,
+    epoch: u64,
+    relation_view_stamp: u64,
+    session_log_len: u64,
+    session_log_mtime_ns: u128,
+    #[serde(default)]
+    session_log_ino: u64,
+    #[serde(default)]
+    data_mdb_len: u64,
+    #[serde(default)]
+    data_mdb_mtime_ns: u128,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ContinuitySnapshotFile {
+    fingerprint: ContinuityFingerprint,
+    entries: HashMap<String, Value>,
+    #[serde(default)]
+    order: Vec<String>,
+}
+
+impl ContinuitySnapshotFile {
+    fn new(fingerprint: ContinuityFingerprint) -> Self {
+        Self {
+            fingerprint,
+            entries: HashMap::new(),
+            order: Vec::new(),
+        }
+    }
+
+    fn insert(&mut self, key: String, value: Value) {
+        self.order.retain(|existing| existing != &key);
+        self.order.push(key.clone());
+        self.entries.insert(key, value);
+        while self.order.len() > CONTINUITY_SNAPSHOT_MAX_ENTRIES {
+            let evicted = self.order.remove(0);
+            self.entries.remove(&evicted);
+        }
+    }
+}
+
+fn continuity_memory_cache() -> &'static Mutex<HashMap<PathBuf, ContinuitySnapshotFile>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, ContinuitySnapshotFile>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn file_stamp(path: &Path) -> (u64, u128, u64) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (0, 0, 0);
+    };
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt as _;
+        meta.ino()
+    };
+    #[cfg(not(unix))]
+    let ino = 0;
+    (meta.len(), mtime_ns, ino)
+}
+
+fn compute_continuity_fingerprint(
+    substrate: &Substrate,
+    store_path: &Path,
+) -> Option<ContinuityFingerprint> {
+    let record_count = substrate.store().record_count().ok()?;
+    let epoch = substrate.store().epoch().ok()?;
+    let relation_view_stamp = substrate.store().relation_view_stamp().ok()?;
+    let (session_log_len, session_log_mtime_ns, session_log_ino) =
+        file_stamp(&store_path.join("session_log.jsonl"));
+    let (data_mdb_len, data_mdb_mtime_ns, _) = file_stamp(&store_path.join("data.mdb"));
+    Some(ContinuityFingerprint {
+        schema_version: CONTINUITY_SNAPSHOT_SCHEMA_VERSION,
+        record_count,
+        epoch,
+        relation_view_stamp,
+        session_log_len,
+        session_log_mtime_ns,
+        session_log_ino,
+        data_mdb_len,
+        data_mdb_mtime_ns,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn continuity_cache_key(
+    explicit_session: Option<&str>,
+    current_session: Option<&str>,
+    explicit_track: Option<&str>,
+    n: usize,
+    since: Option<u64>,
+    until: Option<u64>,
+    max_content_bytes: usize,
+    max_response_bytes: usize,
+    token_budget: Option<u64>,
+    include_briefing: bool,
+) -> String {
+    json!([
+        explicit_session,
+        current_session,
+        explicit_track,
+        n,
+        since,
+        until,
+        max_content_bytes,
+        max_response_bytes,
+        token_budget,
+        include_briefing,
+    ])
+    .to_string()
+}
+
+fn load_continuity_snapshot_disk(store_path: &Path) -> Option<ContinuitySnapshotFile> {
+    let path = store_path.join(CONTINUITY_SNAPSHOT_FILE);
+    let meta = std::fs::metadata(&path).ok()?;
+    if meta.len() > CONTINUITY_SNAPSHOT_MAX_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn persist_continuity_snapshot_disk(store_path: &Path, snapshot: &ContinuitySnapshotFile) {
+    let bytes = match serde_json::to_vec(snapshot) {
+        Ok(b) => b,
+        Err(_) => return,
+    };
+    let tmp = store_path.join(format!(
+        ".{CONTINUITY_SNAPSHOT_FILE}.tmp.{}.{}",
+        std::process::id(),
+        Uuid::new_v4()
+    ));
+    let target = store_path.join(CONTINUITY_SNAPSHOT_FILE);
+    let write_res = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(&bytes)?;
+        f.sync_all()
+    });
+    if write_res.is_err() || std::fs::rename(&tmp, &target).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn invalidate_continuity_snapshot(store_path: &Path) {
+    let mut guard = continuity_memory_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.remove(store_path);
+    drop(guard);
+    let path = store_path.join(CONTINUITY_SNAPSHOT_FILE);
+    let _ = std::fs::remove_file(path);
+}
+
+fn cache_continuity_entry(
+    store_path: &Path,
+    fingerprint: ContinuityFingerprint,
+    cache_key: String,
+    response: Value,
+    allow_persist: bool,
+) {
+    let updated = {
+        let mut guard = continuity_memory_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = guard
+            .entry(store_path.to_path_buf())
+            .or_insert_with(|| ContinuitySnapshotFile::new(fingerprint.clone()));
+        if entry.fingerprint != fingerprint {
+            *entry = ContinuitySnapshotFile::new(fingerprint);
+        }
+        entry.insert(cache_key, response);
+        entry.clone()
+    };
+    if allow_persist {
+        persist_continuity_snapshot_disk(store_path, &updated);
+    }
+}
+
+fn refresh_continuity_snapshot(substrate: &Substrate, store_path: &Path, session_id: &str) {
+    invalidate_continuity_snapshot(store_path);
+    if substrate.store().is_readonly() {
+        return;
+    }
+    let Some(fp) = compute_continuity_fingerprint(substrate, store_path) else {
+        return;
+    };
+    let mut snapshot = ContinuitySnapshotFile::new(fp);
+    let default_args = json!({});
+    if let Ok(default_resp) =
+        compute_session_continuity_uncached(&default_args, substrate, store_path)
+    {
+        let key = continuity_cache_key(None, None, None, 5, None, None, 8192, 49152, None, false);
+        snapshot.insert(key, default_resp);
+    }
+    if !session_id.is_empty() {
+        let sid_args = json!({ "session_id": session_id });
+        if let Ok(sid_resp) = compute_session_continuity_uncached(&sid_args, substrate, store_path)
+        {
+            let key = continuity_cache_key(
+                Some(session_id),
+                None,
+                None,
+                5,
+                None,
+                None,
+                8192,
+                49152,
+                None,
+                false,
+            );
+            snapshot.insert(key, sid_resp);
+        }
+    }
+    if !snapshot.entries.is_empty() {
+        persist_continuity_snapshot_disk(store_path, &snapshot);
+        let mut guard = continuity_memory_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.insert(store_path.to_path_buf(), snapshot);
+    }
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn extract_json_str_at(bytes: &[u8], mut i: usize) -> Option<(String, usize)> {
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= bytes.len() || bytes[i] != b'"' {
+        return None;
+    }
+    i += 1;
+    let start = i;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => return None, // Escaped string: let serde_json handle it.
+            b'"' => {
+                let s = std::str::from_utf8(&bytes[start..i]).ok()?.to_string();
+                return Some((s, i + 1));
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn skip_json_string(bytes: &[u8], mut i: usize) -> Option<usize> {
+    if bytes.get(i) != Some(&b'"') {
+        return None;
+    }
+    i += 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Fast single-line extractor for top-level `"session_id"` and `"timestamp"`
+/// fields in `session_log.jsonl`. Falls back to `serde_json` on any escaped
+/// string or non-standard token so behavior stays exact.
+fn extract_lane_and_ts_fast(line: &[u8]) -> Option<(String, u64)> {
+    #[derive(Deserialize)]
+    struct LaneHint {
+        #[serde(default)]
+        session_id: String,
+        #[serde(default)]
+        timestamp: u64,
+    }
+    let trimmed = {
+        let mut s = 0usize;
+        let mut e = line.len();
+        while s < e && line[s].is_ascii_whitespace() {
+            s += 1;
+        }
+        while e > s && line[e - 1].is_ascii_whitespace() {
+            e -= 1;
+        }
+        &line[s..e]
+    };
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.first() != Some(&b'{') {
+        return None;
+    }
+    let mut i = 1usize;
+    let mut depth = 1usize;
+    let mut session_id: Option<String> = None;
+    let mut timestamp: Option<u64> = None;
+    let mut fallback = false;
+    while i < trimmed.len() {
+        let b = trimmed[i];
+        if depth == 1 && b == b'"' {
+            if let Some((key, mut after_key)) = extract_json_str_at(trimmed, i) {
+                while after_key < trimmed.len() && trimmed[after_key].is_ascii_whitespace() {
+                    after_key += 1;
+                }
+                if trimmed.get(after_key) == Some(&b':') {
+                    after_key += 1;
+                    while after_key < trimmed.len() && trimmed[after_key].is_ascii_whitespace() {
+                        after_key += 1;
+                    }
+                    if key == "session_id" {
+                        if let Some((val, next)) = extract_json_str_at(trimmed, after_key) {
+                            session_id = Some(val);
+                            i = next;
+                            if timestamp.is_some() {
+                                return Some((
+                                    session_id.unwrap_or_default(),
+                                    timestamp.unwrap_or(0),
+                                ));
+                            }
+                            continue;
+                        }
+                        fallback = true;
+                        break;
+                    } else if key == "timestamp" {
+                        let start = after_key;
+                        while after_key < trimmed.len() && trimmed[after_key].is_ascii_digit() {
+                            after_key += 1;
+                        }
+                        if after_key > start {
+                            if let Ok(num_str) = std::str::from_utf8(&trimmed[start..after_key]) {
+                                if let Ok(ts) = num_str.parse::<u64>() {
+                                    timestamp = Some(ts);
+                                    i = after_key;
+                                    if session_id.is_some() {
+                                        return Some((session_id.unwrap_or_default(), ts));
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                        fallback = true;
+                        break;
+                    }
+                }
+                i = after_key;
+                continue;
+            }
+            fallback = true;
+            break;
+        } else if b == b'"' {
+            match skip_json_string(trimmed, i) {
+                Some(next) => i = next,
+                None => {
+                    fallback = true;
+                    break;
+                }
+            }
+        } else if b == b'{' || b == b'[' {
+            depth += 1;
+            i += 1;
+        } else if b == b'}' || b == b']' {
+            depth = depth.saturating_sub(1);
+            i += 1;
+            if depth == 0 {
+                break;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    if fallback {
+        let hint: LaneHint = serde_json::from_slice(trimmed).ok()?;
+        return Some((hint.session_id, hint.timestamp));
+    }
+    Some((session_id.unwrap_or_default(), timestamp.unwrap_or(0)))
+}
+
+fn resolve_default_lane_fast(
+    store_path: &Path,
+    substrate: &Substrate,
+) -> (Option<String>, Option<SessionContinuityView>) {
+    use std::io::BufRead as _;
+    let norm_ms = |ts: u64| -> u64 {
+        if ts < 10_000_000_000 {
+            ts.saturating_mul(1000)
+        } else {
+            ts
+        }
+    };
+    let mut best_non_daemon: Option<(u64, usize, String)> = None;
+    let mut best_daemon: Option<(u64, usize, String)> = None;
+    if let Ok(file) = std::fs::File::open(store_path.join("session_log.jsonl")) {
+        let mut reader = std::io::BufReader::with_capacity(256 * 1024, file);
+        let mut buf = Vec::with_capacity(4096);
+        let mut idx = 0usize;
+        loop {
+            buf.clear();
+            let Ok(n) = reader.read_until(b'\n', &mut buf) else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            if let Some((lane, ts)) = extract_lane_and_ts_fast(&buf) {
+                if !lane.is_empty() {
+                    let key_ts = norm_ms(ts);
+                    let target = if is_daemon_session_id(&lane) {
+                        &mut best_daemon
+                    } else {
+                        &mut best_non_daemon
+                    };
+                    let replace = match target {
+                        None => true,
+                        Some((best_ts, best_idx, _)) => (key_ts, idx) > (*best_ts, *best_idx),
+                    };
+                    if replace {
+                        *target = Some((key_ts, idx, lane));
+                    }
+                }
+                idx += 1;
+            }
+        }
+    }
+    let best_turn = best_non_daemon
+        .or(best_daemon)
+        .map(|(ms, _, sid)| (ms, sid));
+    let raw_cp = substrate.session_continuity(None).ok().flatten();
+    let best_cp = raw_cp
+        .as_ref()
+        .filter(|view| !view.session_id.is_empty() && !is_daemon_session_id(&view.session_id))
+        .map(|view| {
+            let cp_ms = view
+                .timestamp_iso
+                .as_deref()
+                .and_then(|ts| parse_rfc3339_utc(ts).ok())
+                .map(|dt| (dt.unix_timestamp().max(0) as u64).saturating_mul(1000))
+                .unwrap_or(0);
+            (cp_ms, view.session_id.clone())
+        });
+    let chosen = match (best_turn, best_cp) {
+        (Some((t_ms, _)), Some((cp_ms, cp_sid))) if cp_ms > t_ms => Some(cp_sid),
+        (Some((_, t_sid)), _) => Some(t_sid),
+        (None, Some((_, cp_sid))) => Some(cp_sid),
+        (None, None) => None,
+    };
+    let reused_cp = match (&chosen, raw_cp) {
+        (Some(sid), Some(cp)) if cp.session_id == *sid => Some(cp),
+        (None, None) => None,
+        _ => None,
+    };
+    (chosen, reused_cp)
+}
+
+fn read_session_turns_for_lane(store_path: &Path, lane: &str) -> Vec<SessionTurn> {
+    use std::io::BufRead as _;
+    let needs_full = lane.is_empty()
+        || lane.contains('\\')
+        || lane.contains('"')
+        || lane.bytes().any(|b| b < 0x20);
+    if needs_full {
+        let mut turns: Vec<SessionTurn> = SessionTurn::read_log(store_path)
+            .into_iter()
+            .filter(|t| t.session_id == lane)
+            .collect();
+        SessionTurn::resolve_links(&mut turns);
+        return turns;
+    }
+    let needle = lane.as_bytes();
+    let mut turns: Vec<SessionTurn> = Vec::new();
+    if let Ok(file) = std::fs::File::open(store_path.join("session_log.jsonl")) {
+        let mut reader = std::io::BufReader::with_capacity(256 * 1024, file);
+        let mut buf = Vec::with_capacity(4096);
+        loop {
+            buf.clear();
+            let Ok(n) = reader.read_until(b'\n', &mut buf) else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            if !contains_subslice(&buf, needle) {
+                continue;
+            }
+            if let Ok(turn) = serde_json::from_slice::<SessionTurn>(&buf) {
+                if turn.session_id == lane {
+                    turns.push(turn);
+                }
+            }
+        }
+    }
+    SessionTurn::resolve_links(&mut turns);
+    turns
+}
+
 fn handle_session_continuity(
     args: &Value,
     substrate: &Substrate,
@@ -5393,21 +5912,127 @@ fn handle_session_continuity(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let all_turns = read_session_turns(store_path);
-    let effective_session = resolve_continuity_session_lane(
+    let cache_key = continuity_cache_key(
         explicit_session,
         current_session,
         explicit_track,
-        &all_turns,
-        Some(substrate),
+        n,
+        since,
+        until,
+        max_content_bytes,
+        max_response_bytes,
+        token_budget,
+        include_briefing,
     );
+    let fingerprint = compute_continuity_fingerprint(substrate, store_path);
+    if let Some(ref fp) = fingerprint {
+        {
+            let guard = continuity_memory_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(snap) = guard.get(store_path) {
+                if snap.fingerprint == *fp {
+                    if let Some(hit) = snap.entries.get(&cache_key) {
+                        return Ok(hit.clone());
+                    }
+                }
+            }
+        }
+        if let Some(disk_snap) = load_continuity_snapshot_disk(store_path) {
+            if disk_snap.fingerprint == *fp {
+                let hit = disk_snap.entries.get(&cache_key).cloned();
+                let mut guard = continuity_memory_cache()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.insert(store_path.to_path_buf(), disk_snap);
+                if let Some(hit) = hit {
+                    return Ok(hit);
+                }
+            }
+        }
+    }
 
-    let mut turns: Vec<SessionTurn> = all_turns
+    let response = compute_session_continuity_uncached(args, substrate, store_path)?;
+    if let Some(fp) = fingerprint {
+        cache_continuity_entry(
+            store_path,
+            fp,
+            cache_key,
+            response.clone(),
+            !substrate.store().is_readonly(),
+        );
+    }
+    Ok(response)
+}
+
+fn compute_session_continuity_uncached(
+    args: &Value,
+    substrate: &Substrate,
+    store_path: &Path,
+) -> Result<Value, String> {
+    reject_unknown_args("session.continuity", args)?;
+    let explicit_session = args.get("session_id").and_then(Value::as_str);
+    let current_session = args.get("current_session_id").and_then(Value::as_str);
+    let explicit_track = args.get("track").and_then(Value::as_str);
+    let n = args.get("n").and_then(Value::as_u64).unwrap_or(5) as usize;
+    let since = args
+        .get("since")
+        .and_then(Value::as_str)
+        .map(parse_time_bound)
+        .transpose()?;
+    let until = args
+        .get("until")
+        .and_then(Value::as_str)
+        .map(parse_time_bound)
+        .transpose()?;
+    if let (Some(since), Some(until)) = (since, until) {
+        if since > until {
+            return Err("session.continuity: 'since' is after 'until'".to_string());
+        }
+    }
+    let max_content_bytes = args
+        .get("max_content_bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(8192) as usize;
+    let max_response_bytes = args
+        .get("max_response_bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(49152) as usize;
+    let token_budget = args.get("token_budget").and_then(Value::as_u64);
+    let include_briefing = args
+        .get("include_briefing_text")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let (effective_session, lane_turns, preloaded_cp) =
+        if explicit_session.is_none() && current_session.is_none() && explicit_track.is_none() {
+            let (lane, cp) = resolve_default_lane_fast(store_path, substrate);
+            let turns = match lane.as_deref() {
+                Some(sid) => read_session_turns_for_lane(store_path, sid),
+                None => Vec::new(),
+            };
+            (lane, turns, cp)
+        } else {
+            let all_turns = read_session_turns(store_path);
+            let lane = resolve_continuity_session_lane(
+                explicit_session,
+                current_session,
+                explicit_track,
+                &all_turns,
+                Some(substrate),
+            );
+            let turns = all_turns
+                .into_iter()
+                .filter(|turn| match &lane {
+                    Some(l) => turn.session_id == *l,
+                    None => true,
+                })
+                .collect();
+            (lane, turns, None)
+        };
+
+    let mut turns: Vec<SessionTurn> = lane_turns
         .into_iter()
-        .filter(|turn| match &effective_session {
-            Some(lane) => turn.session_id == *lane,
-            None => true,
-        })
         .filter(|turn| !turn.is_start_marker())
         .filter(|turn| since.is_none_or(|floor| turn.timestamp >= floor))
         .filter(|turn| until.is_none_or(|ceiling| turn.timestamp <= ceiling))
@@ -5506,10 +6131,13 @@ fn handle_session_continuity(
     let session_label = effective_session
         .clone()
         .unwrap_or_else(|| "all".to_string());
-    let checkpoint = substrate
-        .session_continuity(effective_session.as_deref())
-        .ok()
-        .flatten()
+    let checkpoint = preloaded_cp
+        .or_else(|| {
+            substrate
+                .session_continuity(effective_session.as_deref())
+                .ok()
+                .flatten()
+        })
         .filter(|view| {
             let in_floor = since.is_none_or(|floor| {
                 view.timestamp_iso
@@ -5974,6 +6602,8 @@ fn handle_session_checkpoint(
         None
     };
 
+    refresh_continuity_snapshot(substrate, store_path, session_id);
+
     let mut response = json!({
         "status": "success",
         "session_id": session_id,
@@ -6026,6 +6656,7 @@ fn handle_session_start(args: &Value, store_path: &Path) -> Result<Value, String
     {
         let _ = writeln!(file, "{marker}");
     }
+    invalidate_continuity_snapshot(store_path);
 
     Ok(json!({
         "status": "success",
@@ -6052,10 +6683,38 @@ fn last_session_lane(store_path: &Path) -> Option<String> {
 }
 
 /// Read the title recorded on a `session_start` marker for `session_id` in `session_log.jsonl`.
+///
+/// Scans backward in bounded chunks with a raw byte prefilter so large logs
+/// never get fully allocated or JSON-parsed just to resolve one lane's title.
 fn read_session_title(store_path: &Path, session_id: &str) -> Option<String> {
-    let content = std::fs::read_to_string(store_path.join("session_log.jsonl")).ok()?;
-    content.lines().rev().find_map(|line| {
-        let value: Value = serde_json::from_str(line.trim()).ok()?;
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    if session_id.is_empty() || session_id == "all" {
+        return None;
+    }
+    let path = store_path.join("session_log.jsonl");
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut pos = file.metadata().ok()?.len();
+    const CHUNK_SIZE: u64 = 256 * 1024;
+    let needle = session_id.as_bytes();
+    let use_prefilter = !session_id.contains('\\')
+        && !session_id.contains('"')
+        && !session_id.bytes().any(|b| b < 0x20);
+    let check_line = |line: &[u8]| -> Option<String> {
+        let trimmed = {
+            let mut s = 0usize;
+            let mut e = line.len();
+            while s < e && line[s].is_ascii_whitespace() {
+                s += 1;
+            }
+            while e > s && line[e - 1].is_ascii_whitespace() {
+                e -= 1;
+            }
+            &line[s..e]
+        };
+        if trimmed.is_empty() || (use_prefilter && !contains_subslice(trimmed, needle)) {
+            return None;
+        }
+        let value: Value = serde_json::from_slice(trimmed).ok()?;
         if value.get("session_id").and_then(Value::as_str) != Some(session_id) {
             return None;
         }
@@ -6072,7 +6731,47 @@ fn read_session_title(store_path: &Path, session_id: &str) -> Option<String> {
             }
         }
         None
-    })
+    };
+
+    let mut carry: Vec<u8> = Vec::new();
+    while pos > 0 {
+        let read_len = pos.min(CHUNK_SIZE);
+        pos -= read_len;
+        file.seek(SeekFrom::Start(pos)).ok()?;
+        let mut buf = vec![0u8; read_len as usize];
+        file.read_exact(&mut buf).ok()?;
+        if !carry.is_empty() {
+            buf.extend_from_slice(&carry);
+            carry.clear();
+        }
+        let mut end = buf.len();
+        let start_search = if pos > 0 {
+            if let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+                carry = buf[..nl].to_vec();
+                nl + 1
+            } else {
+                carry = buf;
+                continue;
+            }
+        } else {
+            0
+        };
+        while end > start_search {
+            let nl = buf[start_search..end]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map(|off| start_search + off);
+            let line_start = nl.map(|p| p + 1).unwrap_or(start_search);
+            if let Some(title) = check_line(&buf[line_start..end]) {
+                return Some(title);
+            }
+            end = nl.unwrap_or(start_search);
+        }
+    }
+    if !carry.is_empty() {
+        return check_line(&carry);
+    }
+    None
 }
 
 #[derive(Default)]
@@ -14730,6 +15429,385 @@ mod codemode_tests {
                 >= 1.0
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod continuity_fastpath_tests {
+    use super::*;
+    use crate::mcp_server::{McpBackend, dispatch_json};
+    use std::time::Instant;
+
+    fn temp_substrate(label: &str) -> (Substrate, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("wm-c090-h1-{label}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let substrate = Substrate::open(&dir, None, wm_gen3_core::constitution::default_view())
+            .expect("open substrate");
+        (substrate, dir)
+    }
+
+    #[test]
+    fn extract_lane_and_ts_fast_handles_embedded_keys_and_escapes() {
+        let tricky = br#"{"content":"fake \"timestamp\":9999999999 \"session_id\":\"evil\"","importance":0.5,"role":"assistant","session_id":"real-lane","timestamp":1750000123,"turn_type":"message"}"#;
+        assert_eq!(
+            extract_lane_and_ts_fast(tricky),
+            Some(("real-lane".to_string(), 1_750_000_123))
+        );
+
+        let spaced = br#" { "timestamp" : 42 , "session_id" : "lane-spaced" } "#;
+        assert_eq!(
+            extract_lane_and_ts_fast(spaced),
+            Some(("lane-spaced".to_string(), 42))
+        );
+
+        let escaped_sid = br#"{"session_id":"lane-\"quoted\"","timestamp":77}"#;
+        assert_eq!(
+            extract_lane_and_ts_fast(escaped_sid),
+            Some(("lane-\"quoted\"".to_string(), 77))
+        );
+
+        assert_eq!(extract_lane_and_ts_fast(b"   \n"), None);
+        assert_eq!(extract_lane_and_ts_fast(b"not-json"), None);
+    }
+
+    #[test]
+    fn continuity_snapshot_fastpath_matches_uncached_schema_and_invalidates() {
+        let (mut substrate, dir) = temp_substrate("schema");
+        let started =
+            handle_session_start(&json!({"title": "C-090 Fastpath"}), &dir).expect("session_start");
+        let sid = started["session_id"].as_str().expect("sid").to_string();
+
+        let t1 = handle_session_record(
+            &json!({
+                "session_id": sid,
+                "role": "assistant",
+                "turn_type": "decision",
+                "track": "c090_fastpath",
+                "importance": 0.95,
+                "content": "D1: Materialize continuity snapshot at write time."
+            }),
+            &mut substrate,
+            &dir,
+            false,
+        )
+        .expect("t1");
+        let t1_id = t1["turn_id"].as_str().expect("t1 turn_id").to_string();
+        assert!(!dir.join(CONTINUITY_SNAPSHOT_FILE).exists());
+
+        handle_session_record(
+            &json!({
+                "session_id": sid,
+                "role": "assistant",
+                "turn_type": "question",
+                "track": "c090_fastpath",
+                "importance": 0.85,
+                "content": "Does readonly skip writing snapshot?"
+            }),
+            &mut substrate,
+            &dir,
+            false,
+        )
+        .expect("t2");
+
+        handle_session_record(
+            &json!({
+                "session_id": sid,
+                "role": "assistant",
+                "turn_type": "decision",
+                "track": "c090_fastpath",
+                "importance": 0.98,
+                "supersedes": t1_id,
+                "content": "D2: Atomic temp+rename snapshot with fail-safe fallback."
+            }),
+            &mut substrate,
+            &dir,
+            false,
+        )
+        .expect("t3");
+
+        handle_session_checkpoint(
+            &json!({
+                "session_id": sid,
+                "track": "c090_fastpath",
+                "summary": "Write-time continuity snapshot ready.",
+                "next_queue": ["Run soak test"],
+                "open_flags": ["verify_readonly"],
+                "crystallize": true
+            }),
+            &mut substrate,
+            &dir,
+            false,
+        )
+        .expect("checkpoint");
+
+        // Write-time materialization must have written continuity_snapshot.json.
+        assert!(dir.join(CONTINUITY_SNAPSHOT_FILE).exists());
+
+        for query in [
+            json!({}),
+            json!({"session_id": sid}),
+            json!({"track": "c090_fastpath"}),
+            json!({"token_budget": 400, "include_briefing_text": true}),
+        ] {
+            let uncached = compute_session_continuity_uncached(&query, &substrate, &dir)
+                .expect("uncached continuity");
+            let cached =
+                handle_session_continuity(&query, &substrate, &dir).expect("cached continuity");
+            assert_eq!(cached, uncached, "mismatch for query {query}");
+            assert_eq!(cached["title"], "C-090 Fastpath");
+            assert_eq!(cached["track"], "c090_fastpath");
+        }
+
+        // Simulate cold process: clear in-process cache so handle_session_continuity reads disk snapshot.
+        {
+            let mut guard = continuity_memory_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.remove(&dir);
+        }
+        let cold_hit = handle_session_continuity(&json!({}), &substrate, &dir).expect("cold hit");
+        let uncached_default =
+            compute_session_continuity_uncached(&json!({}), &substrate, &dir).expect("uncached");
+        assert_eq!(cold_hit, uncached_default);
+
+        // Corrupt snapshot file must transparently fall back and heal.
+        std::fs::write(dir.join(CONTINUITY_SNAPSHOT_FILE), b"{corrupt").expect("corrupt write");
+        {
+            let mut guard = continuity_memory_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.remove(&dir);
+        }
+        let healed =
+            handle_session_continuity(&json!({}), &substrate, &dir).expect("fallback healed");
+        assert_eq!(healed, uncached_default);
+        let repaired: ContinuitySnapshotFile = serde_json::from_slice(
+            &std::fs::read(dir.join(CONTINUITY_SNAPSHOT_FILE)).expect("read healed"),
+        )
+        .expect("parse healed");
+        assert_eq!(
+            repaired.fingerprint.schema_version,
+            CONTINUITY_SNAPSHOT_SCHEMA_VERSION
+        );
+
+        // Wrong schema version must miss cleanly and recompute.
+        let mut wrong = repaired;
+        wrong.fingerprint.schema_version = 999;
+        std::fs::write(
+            dir.join(CONTINUITY_SNAPSHOT_FILE),
+            serde_json::to_vec(&wrong).expect("serialize wrong"),
+        )
+        .expect("write wrong");
+        {
+            let mut guard = continuity_memory_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.remove(&dir);
+        }
+        let recomputed =
+            handle_session_continuity(&json!({}), &substrate, &dir).expect("wrong schema fallback");
+        assert_eq!(recomputed, uncached_default);
+
+        // session_record invalidates snapshot.
+        handle_session_record(
+            &json!({
+                "session_id": sid,
+                "role": "user",
+                "turn_type": "message",
+                "content": "Fresh turn after checkpoint"
+            }),
+            &mut substrate,
+            &dir,
+            false,
+        )
+        .expect("new turn");
+        assert!(!dir.join(CONTINUITY_SNAPSHOT_FILE).exists());
+        let after_turn =
+            handle_session_continuity(&json!({}), &substrate, &dir).expect("after turn");
+        assert_eq!(after_turn["turns_count"].as_u64().unwrap_or(0), 3);
+
+        // External session_log.jsonl append invalidates snapshot via fingerprint.
+        let ext_line = serde_json::json!({
+            "turn_id": Uuid::new_v4().to_string(),
+            "session_id": sid,
+            "role": "user",
+            "turn_type": "message",
+            "content": "Externally appended turn",
+            "importance": 0.5,
+            "timestamp": now_epoch_secs().saturating_add(10)
+        });
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join("session_log.jsonl"))
+                .expect("open log");
+            writeln!(file, "{ext_line}").expect("append external turn");
+        }
+        let after_ext =
+            handle_session_continuity(&json!({}), &substrate, &dir).expect("after external");
+        assert_eq!(after_ext["turns_count"].as_u64().unwrap_or(0), 4);
+        assert!(
+            after_ext["recent_turns"]
+                .as_array()
+                .expect("recent")
+                .iter()
+                .any(|t| t["content"] == "Externally appended turn")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn continuity_readonly_never_writes_snapshot() {
+        let (mut rw_sub, dir) = temp_substrate("readonly");
+        handle_session_record(
+            &json!({
+                "session_id": "ro-lane",
+                "role": "assistant",
+                "turn_type": "note",
+                "content": "Readonly snapshot guard test."
+            }),
+            &mut rw_sub,
+            &dir,
+            false,
+        )
+        .expect("record");
+        drop(rw_sub);
+        let _ = std::fs::remove_file(dir.join(CONTINUITY_SNAPSHOT_FILE));
+
+        let ro_sub =
+            Substrate::open_readonly(&dir, None, wm_gen3_core::constitution::default_view())
+                .expect("open readonly");
+        assert!(ro_sub.store().is_readonly());
+        let first = handle_session_continuity(&json!({}), &ro_sub, &dir).expect("first ro");
+        let second = handle_session_continuity(&json!({}), &ro_sub, &dir).expect("second ro");
+        assert_eq!(first, second);
+        assert!(
+            !dir.join(CONTINUITY_SNAPSHOT_FILE).exists(),
+            "readonly mode must not persist continuity_snapshot.json"
+        );
+        drop(ro_sub);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_mixed_50_calls_soak_zero_eof_and_fast_continuity() {
+        let (mut substrate, dir) = temp_substrate("soak50");
+        substrate.set_intake_authority(RatifiedChannel::mint("wm-soak-test"));
+        let items: Vec<RememberItem> = (0..50)
+            .map(|i| RememberItem {
+                content: format!(
+                    "Soak memory record {i}: continuity fastpath verification alpha{i}"
+                ),
+                source: format!("test:soak:{i}"),
+                kind: ImportKind::Reported,
+            })
+            .collect();
+        let _ = substrate.remember_batch(&items);
+
+        let started = handle_session_start(&json!({"title": "Soak Lane"}), &dir).expect("start");
+        let sid = started["session_id"].as_str().expect("sid").to_string();
+        {
+            let mut log = std::fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join("session_log.jsonl"))
+                .expect("open soak log");
+            let base_ts = now_epoch_secs().saturating_sub(200);
+            for i in 0..120 {
+                let entry = json!({
+                    "turn_id": Uuid::new_v4().to_string(),
+                    "session_id": sid,
+                    "role": if i % 2 == 0 { "user" } else { "assistant" },
+                    "turn_type": if i % 20 == 0 { "decision" } else { "message" },
+                    "track": "soak_track",
+                    "importance": if i % 20 == 0 { 0.9 } else { 0.5 },
+                    "content": format!("Soak turn {i}: deterministic continuity check"),
+                    "timestamp": base_ts + i as u64
+                });
+                writeln!(log, "{entry}").expect("write soak turn");
+            }
+        }
+        handle_session_checkpoint(
+            &json!({
+                "session_id": sid,
+                "track": "soak_track",
+                "summary": "Soak checkpoint ready.",
+                "next_queue": ["Complete 50-call soak"]
+            }),
+            &mut substrate,
+            &dir,
+            false,
+        )
+        .expect("checkpoint");
+
+        let backend = McpBackend::gen3(substrate, &dir, McpProfile::Full, false);
+        let mut baseline_keys: Option<Vec<String>> = None;
+        let mut cont_latencies_ms = Vec::new();
+        let mut ok_count = 0usize;
+
+        for idx in 0..50 {
+            let (tool, args) = match idx % 3 {
+                0 => ("session_continuity", json!({})),
+                1 => (
+                    "memory_recall",
+                    json!({"query": "continuity fastpath verification", "limit": 5}),
+                ),
+                _ => ("memory_stats", json!({})),
+            };
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": idx + 1,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": args}
+            });
+            let t0 = Instant::now();
+            let raw = dispatch_json(&backend, req.to_string().as_bytes())
+                .expect("response must not be None/EOF");
+            let dt_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let resp: Value = serde_json::from_str(&raw).expect("valid JSON-RPC response");
+            assert_eq!(resp["id"], json!(idx + 1));
+            assert!(
+                resp.get("error").is_none(),
+                "unexpected error on {tool}: {resp}"
+            );
+            let text = resp["result"]["content"][0]["text"]
+                .as_str()
+                .expect("tool text payload");
+            let payload: Value = serde_json::from_str(text).expect("valid tool JSON");
+            assert_eq!(
+                payload["status"], "success",
+                "tool {tool} failed: {payload}"
+            );
+            if tool == "session_continuity" {
+                cont_latencies_ms.push(dt_ms);
+                let mut keys: Vec<String> = payload
+                    .as_object()
+                    .expect("object")
+                    .keys()
+                    .cloned()
+                    .collect();
+                keys.sort();
+                match &baseline_keys {
+                    None => baseline_keys = Some(keys),
+                    Some(expected) => assert_eq!(&keys, expected),
+                }
+                assert_eq!(payload["title"], "Soak Lane");
+                assert!(
+                    dt_ms < 50.0,
+                    "session_continuity latency {dt_ms:.2}ms exceeded 50ms budget"
+                );
+            }
+            ok_count += 1;
+        }
+        assert_eq!(ok_count, 50);
+        let max_ms = cont_latencies_ms.iter().copied().fold(0.0_f64, f64::max);
+        let avg_ms = cont_latencies_ms.iter().sum::<f64>() / cont_latencies_ms.len() as f64;
+        eprintln!(
+            "soak50: ok={ok_count}/50 cont_calls={} avg={avg_ms:.2}ms max={max_ms:.2}ms",
+            cont_latencies_ms.len()
+        );
+        drop(backend);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

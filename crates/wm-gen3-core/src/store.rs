@@ -1743,6 +1743,41 @@ impl Store {
         Ok(next_id as usize)
     }
 
+    /// Scan backward from `record_count` down to `record_count.saturating_sub(scan_depth)`
+    /// inside a single read-only transaction, returning up to `limit` records whose
+    /// `source` begins with `prefix` in descending ID order.
+    pub fn scan_records_by_source_prefix(
+        &self,
+        prefix: &str,
+        scan_depth: usize,
+        limit: usize,
+    ) -> Result<Vec<EvidenceRecord>, StoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let txn = self.begin_ro_txn()?;
+        let db = self.records;
+        let next_id = read_counter(&txn, self.default, META_NEXT_RECORD)? as usize;
+        let start = next_id.saturating_sub(scan_depth);
+        let mut out = Vec::with_capacity(limit.min(32));
+        for id in (start..=next_id).rev() {
+            match txn.get(db, &bytes_u64(id as u64)) {
+                Ok(bytes) => {
+                    let record = self.decode_stored_record(id as u64, bytes)?;
+                    if record.source().starts_with(prefix) {
+                        out.push(record);
+                        if out.len() >= limit {
+                            break;
+                        }
+                    }
+                }
+                Err(lmdb::Error::NotFound) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(out)
+    }
+
     pub fn postings(&self, term: &str) -> Result<Vec<u64>, StoreError> {
         let txn = self.begin_ro_txn()?;
         let db = self.postings;
@@ -1793,6 +1828,11 @@ impl Store {
     /// exposes neither `Env::info()` nor transaction ids, so relation writes
     /// bump this in-store stamp in their own transaction instead. Missing
     /// (pre-stamp stores) reads as 0.
+    /// Public read of the cross-process relation view stamp for cache validation.
+    pub fn relation_view_stamp(&self) -> Result<u64, StoreError> {
+        self.read_relation_view_stamp()
+    }
+
     fn read_relation_view_stamp(&self) -> Result<u64, StoreError> {
         let txn = self.begin_ro_txn()?;
         match txn.get(self.default, &META_RELATION_VIEW) {
