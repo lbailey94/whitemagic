@@ -1204,24 +1204,47 @@ impl VictorTaelinSuperoptimizer {
         let kekkai_eq = orig_rw == red_rw && orig_net == red_net;
         let equiv = orig_gmask == red_gmask && scope_eq && kekkai_eq;
 
-        // Measure execution cost of evaluating the unoptimized pipeline vs superoptimized pipeline
-        let trials = 2_000usize;
-        let t_orig = std::time::Instant::now();
+        // Measure execution cost of evaluating the unoptimized pipeline vs superoptimized pipeline.
+        // Use a brief warmup and the median of interleaved paired samples so transient OS
+        // scheduling spikes on shared CI runners do not falsely invert the timing comparison.
+        let trials = 1_000usize;
+        const SAMPLES: usize = 9;
         let mut sink_a = 0u32;
-        for _ in 0..trials {
-            let (gm, _sm, rw, net) = Self::compute_denotation(glyphs);
-            sink_a ^= gm ^ rw ^ (net as u32);
-        }
-        let orig_ns = (t_orig.elapsed().as_nanos() as f64) / (trials as f64);
-
-        let t_red = std::time::Instant::now();
         let mut sink_b = 0u32;
-        for _ in 0..trials {
-            let (gm, _sm, rw, net) = Self::compute_denotation(&reduced);
-            sink_b ^= gm ^ rw ^ (net as u32);
-        }
-        let red_ns = (t_red.elapsed().as_nanos() as f64) / (trials as f64);
+
+        // Warmup to stabilize caches and CPU frequency before sampling.
+        let (gm_w, _sm_w, rw_w, net_w) = Self::compute_denotation(std::hint::black_box(glyphs));
+        sink_a ^= gm_w ^ rw_w ^ (net_w as u32);
+        let (gm_w, _sm_w, rw_w, net_w) = Self::compute_denotation(std::hint::black_box(&reduced));
+        sink_b ^= gm_w ^ rw_w ^ (net_w as u32);
         assert_eq!(sink_a, sink_b);
+
+        let mut orig_samples = [0.0f64; SAMPLES];
+        let mut red_samples = [0.0f64; SAMPLES];
+        for s in 0..SAMPLES {
+            let measure = |input: &[SutraGlyph], sink: &mut u32| {
+                let t0 = std::time::Instant::now();
+                for _ in 0..trials {
+                    let (gm, _sm, rw, net) = Self::compute_denotation(std::hint::black_box(input));
+                    *sink ^= gm ^ rw ^ (net as u32);
+                }
+                (t0.elapsed().as_nanos() as f64) / (trials as f64)
+            };
+            if s % 2 == 0 {
+                orig_samples[s] = measure(glyphs, &mut sink_a);
+                red_samples[s] = measure(&reduced, &mut sink_b);
+            } else {
+                red_samples[s] = measure(&reduced, &mut sink_b);
+                orig_samples[s] = measure(glyphs, &mut sink_a);
+            }
+        }
+        assert_eq!(sink_a, sink_b);
+        std::hint::black_box(sink_a);
+
+        orig_samples.sort_by(|a, b| a.total_cmp(b));
+        red_samples.sort_by(|a, b| a.total_cmp(b));
+        let orig_ns = orig_samples[SAMPLES / 2];
+        let red_ns = red_samples[SAMPLES / 2];
 
         // Gate through Constitutional ParetoGate (Maker != Checker)
         let assessment = CandidateAssessment {
