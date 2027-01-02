@@ -508,14 +508,20 @@ fn test_sqlcipher_encrypted_vault_roundtrip_and_fail_closed() {
     let mut header = [0u8; 16];
     let mut f = std::fs::File::open(&db_path).expect("open raw db file");
     f.read_exact(&mut header).expect("read 16-byte header");
-    assert_ne!(&header, b"SQLite format 3\0", "Ciphertext header must not be plaintext SQLite");
+    assert_ne!(
+        &header, b"SQLite format 3\0",
+        "Ciphertext header must not be plaintext SQLite"
+    );
 
     // 2. Reject plaintext open without key (fail-closed)
     let plain_conn = Connection::open(&db_path).expect("sqlite handle");
     let plain_query = plain_conn.query_row("SELECT count(*) FROM vault_sessions;", [], |r| {
         r.get::<_, i64>(0)
     });
-    assert!(plain_query.is_err(), "Plaintext open must fail on encrypted vault");
+    assert!(
+        plain_query.is_err(),
+        "Plaintext open must fail on encrypted vault"
+    );
 
     // 3. Reject wrong key (fail-closed)
     let wrong_open = open_encrypted_vault_db(&db_path, &wrong_dek);
@@ -558,7 +564,9 @@ fn test_sqlcipher_fts5_and_vector_search_under_200ms() {
     .expect("insert session");
 
     let organ = Arc::new(System05::new(&model_dir));
-    organ.ensure_loaded().expect("preload system05 for search bench");
+    organ
+        .ensure_loaded()
+        .expect("preload system05 for search bench");
     let mut chunk_ids = Vec::with_capacity(100);
     let mut texts = Vec::with_capacity(100);
     for i in 0..100 {
@@ -601,7 +609,9 @@ fn test_sqlcipher_fts5_and_vector_search_under_200ms() {
         .recall_associative("SQLCipher HKDF Landlock ABI", 5)
         .expect("recall_associative");
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    println!("[SQLCipher Bench] encrypted FTS5+vector recall_associative elapsed_ms={elapsed_ms:.2}");
+    println!(
+        "[SQLCipher Bench] encrypted FTS5+vector recall_associative elapsed_ms={elapsed_ms:.2}"
+    );
 
     assert!(!results.is_empty(), "Expected hybrid FTS5+vector results");
     assert_eq!(results[0].chunk_id, "bench_c_042");

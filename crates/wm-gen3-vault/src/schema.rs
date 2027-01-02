@@ -35,7 +35,9 @@ pub fn apply_sqlcipher_key(conn: &Connection, dek: &[u8; 32]) -> Result<()> {
         let _ = write!(&mut hex, "{b:02x}");
     }
     conn.execute_batch(&format!("PRAGMA key = \"x'{hex}'\";"))?;
-    conn.query_row("SELECT count(*) FROM sqlite_master;", [], |r| r.get::<_, i64>(0))?;
+    conn.query_row("SELECT count(*) FROM sqlite_master;", [], |r| {
+        r.get::<_, i64>(0)
+    })?;
     Ok(())
 }
 

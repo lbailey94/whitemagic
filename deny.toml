@@ -37,3 +37,9 @@ allow = [
     "MPL-2.0",
 ]
 confidence-threshold = 0.8
+
+[[licenses.exceptions]]
+# sqlcipher-src bundles SQLite (blessing) and libtomcrypt (WTFPL / public domain)
+# alongside MIT and BSD-3-Clause code for optional SQLCipher vault encryption.
+allow = ["blessing", "WTFPL"]
+crate = "sqlcipher-src"
