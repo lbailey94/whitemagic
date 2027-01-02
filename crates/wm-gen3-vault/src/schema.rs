@@ -115,7 +115,11 @@ pub fn query_cipher_memory_security(conn: &Connection) -> Result<i64> {
 /// Execute `PRAGMA wal_checkpoint(TRUNCATE);` to flush and truncate WAL frames on domain switch/purge.
 pub fn wal_checkpoint_truncate(conn: &Connection) -> Result<(i64, i64, i64)> {
     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
     })
 }
 
@@ -168,10 +172,7 @@ impl DomainVaultPool {
         dek: &[u8; 32],
     ) -> Result<Arc<Mutex<Connection>>> {
         let key = (domain, path.as_ref().to_path_buf());
-        let mut guard = self
-            .conns
-            .lock()
-            .expect("DomainVaultPool mutex poisoned");
+        let mut guard = self.conns.lock().expect("DomainVaultPool mutex poisoned");
         if let Some(existing) = guard.get(&key) {
             return Ok(Arc::clone(existing));
         }
@@ -184,12 +185,12 @@ impl DomainVaultPool {
     /// Checkpoint-truncate WAL and evict a domain's connection(s) on domain switch or purge.
     pub fn purge_domain(&self, domain: VaultDomain) -> Result<usize> {
         let removed: Vec<Arc<Mutex<Connection>>> = {
-            let mut guard = self
-                .conns
-                .lock()
-                .expect("DomainVaultPool mutex poisoned");
-            let keys: Vec<(VaultDomain, PathBuf)> =
-                guard.keys().filter(|(d, _)| *d == domain).cloned().collect();
+            let mut guard = self.conns.lock().expect("DomainVaultPool mutex poisoned");
+            let keys: Vec<(VaultDomain, PathBuf)> = guard
+                .keys()
+                .filter(|(d, _)| *d == domain)
+                .cloned()
+                .collect();
             let mut out = Vec::with_capacity(keys.len());
             for k in keys {
                 if let Some(c) = guard.remove(&k) {
@@ -372,8 +373,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let db_path = dir.path().join("codex_memsec.db");
         let dek = VaultDomain::Codex.derive_dek_from_material(TEST_ROOT_MATERIAL);
-        let conn = open_domain_vault_db(&db_path, VaultDomain::Codex, &dek)
-            .expect("open codex vault");
+        let conn =
+            open_domain_vault_db(&db_path, VaultDomain::Codex, &dek).expect("open codex vault");
         let sec = query_cipher_memory_security(&conn).expect("query cipher_memory_security");
         assert_eq!(sec, 1, "PRAGMA cipher_memory_security must be ON (1)");
         checkpoint_truncate_and_close(conn).expect("checkpoint_truncate_and_close");
@@ -406,9 +407,8 @@ mod tests {
             other => panic!("expected SqliteFailure(NotADatabase), got {other:?}"),
         }
 
-        let err_codex_on_lore =
-            open_domain_vault_db(&lore_path, VaultDomain::Codex, &codex_dek)
-                .expect_err("Codex DEK must not open CreativeLore DB");
+        let err_codex_on_lore = open_domain_vault_db(&lore_path, VaultDomain::Codex, &codex_dek)
+            .expect_err("Codex DEK must not open CreativeLore DB");
         match err_codex_on_lore {
             rusqlite::Error::SqliteFailure(e, _) => {
                 assert_eq!(e.code, ErrorCode::NotADatabase, "expected SQLITE_NOTADB");
@@ -432,7 +432,10 @@ mod tests {
             let h2 = pool
                 .get_or_open(&db_path, VaultDomain::Codex, &dek)
                 .expect("pool reuse");
-            assert!(Arc::ptr_eq(&h1, &h2), "pool must reuse singleton connection");
+            assert!(
+                Arc::ptr_eq(&h1, &h2),
+                "pool must reuse singleton connection"
+            );
 
             let conn = h1.lock().expect("lock conn");
             conn.execute(
@@ -443,9 +446,7 @@ mod tests {
             .expect("insert canary session");
         }
 
-        let purged = pool
-            .purge_domain(VaultDomain::Codex)
-            .expect("purge domain");
+        let purged = pool.purge_domain(VaultDomain::Codex).expect("purge domain");
         assert_eq!(purged, 1);
 
         // Verify 0 plaintext canary bytes in .db, -wal, and -shm files
