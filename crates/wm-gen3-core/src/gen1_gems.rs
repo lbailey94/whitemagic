@@ -63,6 +63,286 @@ impl Gen1Arsenal {
             .filter(|g| g.pack_id == pack_id)
             .collect()
     }
+
+    /// Export all 12 plugin packs as canonical `wm-sandbox-exec-v1` manifests.
+    pub fn export_all_sandbox_manifests(program: &str) -> Vec<PackSandboxManifest> {
+        GEN1_PLUGIN_PACKS
+            .iter()
+            .map(|p| {
+                p.to_sandbox_manifest(
+                    program,
+                    vec![format!("--pack={}", p.pack_id)],
+                    None,
+                    false,
+                    Vec::new(),
+                )
+            })
+            .collect()
+    }
+
+    /// Export all 12 plugin packs with fail-closed ABI floor verification.
+    pub fn export_all_sandbox_manifests_checked(
+        observed_abi: u32,
+        allow_best_effort: bool,
+        program: &str,
+    ) -> Result<Vec<PackSandboxManifest>, SandboxPolicyError> {
+        validate_abi_floor(observed_abi, REQUIRED_LANDLOCK_ABI_FLOOR, allow_best_effort)?;
+        Ok(Self::export_all_sandbox_manifests(program))
+    }
+
+    /// Export a single plugin pack manifest with fail-closed ABI floor verification.
+    pub fn export_pack_manifest_checked(
+        pack_id: &str,
+        observed_abi: u32,
+        allow_best_effort: bool,
+        program: &str,
+        disabled_mcp_json_servers: Vec<String>,
+    ) -> Result<PackSandboxManifest, SandboxPolicyError> {
+        validate_abi_floor(observed_abi, REQUIRED_LANDLOCK_ABI_FLOOR, allow_best_effort)?;
+        let pack = GEN1_PLUGIN_PACKS
+            .iter()
+            .find(|p| p.pack_id == pack_id)
+            .ok_or_else(|| SandboxPolicyError::UnknownPackId(pack_id.to_string()))?;
+        Ok(pack.to_sandbox_manifest(
+            program,
+            vec![format!("--pack={}", pack.pack_id)],
+            None,
+            false,
+            disabled_mcp_json_servers,
+        ))
+    }
+
+    /// Serialize a manifest to deterministic canonical JSON.
+    pub fn canonical_manifest_json(
+        manifest: &PackSandboxManifest,
+    ) -> Result<String, serde_json::Error> {
+        serde_json::to_string(manifest)
+    }
+}
+
+/// Strict envelope schema identifier accepted by `wm-sandbox --exec`.
+pub const SANDBOX_EXEC_SCHEMA: &str = "wm-sandbox-exec-v1";
+
+/// Minimum required Linux Landlock LSM ABI version (ABI v8 supports TSYNC, ioctl_dev, IPC scoping).
+pub const REQUIRED_LANDLOCK_ABI_FLOOR: u32 = 8;
+
+/// Static sorted list of seccomp-bpf denied syscalls closing ABI v1–v8 gaps
+/// (UDP/raw egress, `io_uring` bypasses, and `ptrace` inspection).
+pub const DEFAULT_SECCOMP_DENIED_SYSCALLS: &[&str] = &[
+    "accept",
+    "accept4",
+    "bind",
+    "connect",
+    "io_uring_enter",
+    "io_uring_register",
+    "io_uring_setup",
+    "listen",
+    "ptrace",
+    "recvmmsg",
+    "recvmsg",
+    "sendmmsg",
+    "sendmsg",
+    "sendto",
+];
+
+/// Enforcement mode for sandboxed Gen1 plugin packs.
+/// Deliberately omits any `BestEffort` variant to prevent silent downgrades.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxEnforcementMode {
+    FailClosed,
+}
+
+/// Strict `wm-sandbox-exec-v1` CLI envelope (compatible with `wm-sandbox --exec`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxExecEnvelope {
+    pub schema: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub net: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    pub rw: bool,
+    pub egress: Vec<String>,
+}
+
+/// Complementary `seccomp-bpf` policy closing Landlock ABI v1–v8 UDP/raw/`io_uring`/ptrace gaps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeccompBpfPolicy {
+    pub enabled: bool,
+    pub block_udp: bool,
+    pub block_raw_sockets: bool,
+    pub block_io_uring: bool,
+    pub block_ptrace: bool,
+    pub denied_syscalls: Vec<String>,
+}
+
+impl SeccompBpfPolicy {
+    pub fn strict_default() -> Self {
+        Self {
+            enabled: true,
+            block_udp: true,
+            block_raw_sockets: true,
+            block_io_uring: true,
+            block_ptrace: true,
+            denied_syscalls: DEFAULT_SECCOMP_DENIED_SYSCALLS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+        }
+    }
+}
+
+/// `bubblewrap` namespace fallback policy for pathname UNIX domain socket isolation
+/// (unaddressed in Landlock until ABI v9 / Linux 7.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BwrapFallbackPolicy {
+    pub enabled: bool,
+    pub isolate_pathname_unix_sockets: bool,
+    pub unshare_user: bool,
+    pub unshare_pid: bool,
+    pub unshare_net: bool,
+    pub readonly_proc: bool,
+}
+
+impl BwrapFallbackPolicy {
+    pub fn strict_default(network_denied: bool) -> Self {
+        Self {
+            enabled: true,
+            isolate_pathname_unix_sockets: true,
+            unshare_user: true,
+            unshare_pid: true,
+            unshare_net: network_denied,
+            readonly_proc: true,
+        }
+    }
+}
+
+/// Full fail-closed `wm-sandbox-exec-v1` manifest exported for a Gen1 `PluginPack`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackSandboxManifest {
+    pub schema: String,
+    pub pack_id: String,
+    pub pack_name: String,
+    pub gem_ids: Vec<u32>,
+    pub envelope: SandboxExecEnvelope,
+    pub min_landlock_abi: u32,
+    pub enforcement_mode: SandboxEnforcementMode,
+    pub allow_best_effort_downgrade: bool,
+    pub pr_set_no_new_privs: bool,
+    pub close_range_cloexec: bool,
+    pub landlock_network_denied: bool,
+    pub seccomp_bpf: SeccompBpfPolicy,
+    pub bwrap_fallback: BwrapFallbackPolicy,
+    pub default_timeout_ms: u64,
+    pub max_memory_mb: u64,
+    #[serde(rename = "disabledMcpjsonServers")]
+    pub disabled_mcp_json_servers: Vec<String>,
+}
+
+/// Fail-closed policy errors when exporting or validating pack sandbox manifests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SandboxPolicyError {
+    AbiBelowFloor { required: u32, observed: u32 },
+    BestEffortDowngradeForbidden,
+    UnknownPackId(String),
+}
+
+impl std::fmt::Display for SandboxPolicyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AbiBelowFloor { required, observed } => {
+                write!(
+                    f,
+                    "Landlock ABI {observed} is below fail-closed floor {required}"
+                )
+            }
+            Self::BestEffortDowngradeForbidden => {
+                write!(f, "silent BestEffort Landlock downgrade is forbidden")
+            }
+            Self::UnknownPackId(id) => write!(f, "unknown Gen1 plugin pack id: {id}"),
+        }
+    }
+}
+
+impl std::error::Error for SandboxPolicyError {}
+
+/// Enforce the Landlock ABI floor and forbid silent `BestEffort` downgrades.
+pub fn validate_abi_floor(
+    observed_abi: u32,
+    required_abi: u32,
+    allow_best_effort: bool,
+) -> Result<(), SandboxPolicyError> {
+    if allow_best_effort {
+        return Err(SandboxPolicyError::BestEffortDowngradeForbidden);
+    }
+    if observed_abi < required_abi {
+        return Err(SandboxPolicyError::AbiBelowFloor {
+            required: required_abi,
+            observed: observed_abi,
+        });
+    }
+    Ok(())
+}
+
+impl PluginPack {
+    /// Export this plugin pack as a strict fail-closed `wm-sandbox-exec-v1` manifest.
+    pub fn to_sandbox_manifest(
+        &self,
+        program: &str,
+        args: Vec<String>,
+        workspace: Option<String>,
+        rw: bool,
+        mut disabled_mcp_json_servers: Vec<String>,
+    ) -> PackSandboxManifest {
+        let mut gem_ids = self.gem_ids.to_vec();
+        gem_ids.sort_unstable();
+        gem_ids.dedup();
+        disabled_mcp_json_servers.sort();
+        disabled_mcp_json_servers.dedup();
+        let envelope = SandboxExecEnvelope {
+            schema: SANDBOX_EXEC_SCHEMA.to_string(),
+            program: program.to_string(),
+            args,
+            net: !self.landlock_network_denied,
+            workspace,
+            rw,
+            egress: Vec::new(),
+        };
+        PackSandboxManifest {
+            schema: SANDBOX_EXEC_SCHEMA.to_string(),
+            pack_id: self.pack_id.to_string(),
+            pack_name: self.name.to_string(),
+            gem_ids,
+            envelope,
+            min_landlock_abi: REQUIRED_LANDLOCK_ABI_FLOOR,
+            enforcement_mode: SandboxEnforcementMode::FailClosed,
+            allow_best_effort_downgrade: false,
+            pr_set_no_new_privs: true,
+            close_range_cloexec: true,
+            landlock_network_denied: self.landlock_network_denied,
+            seccomp_bpf: SeccompBpfPolicy::strict_default(),
+            bwrap_fallback: BwrapFallbackPolicy::strict_default(self.landlock_network_denied),
+            default_timeout_ms: self.default_timeout_ms,
+            max_memory_mb: self.max_memory_mb,
+            disabled_mcp_json_servers,
+        }
+    }
+
+    /// Serialize this plugin pack's manifest to deterministic canonical JSON.
+    pub fn to_canonical_sandbox_json(
+        &self,
+        program: &str,
+        args: Vec<String>,
+        workspace: Option<String>,
+        rw: bool,
+        disabled_mcp_json_servers: Vec<String>,
+    ) -> Result<String, serde_json::Error> {
+        let manifest =
+            self.to_sandbox_manifest(program, args, workspace, rw, disabled_mcp_json_servers);
+        Gen1Arsenal::canonical_manifest_json(&manifest)
+    }
 }
 
 pub const GEN1_50_GEMS: [Gen1Gem; 50] = [
@@ -634,3 +914,129 @@ pub const GEN1_PLUGIN_PACKS: [PluginPack; 12] = [
         max_memory_mb: 128,
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_12_packs_export_valid_wm_sandbox_exec_v1_manifests() {
+        let manifests = Gen1Arsenal::export_all_sandbox_manifests_checked(
+            REQUIRED_LANDLOCK_ABI_FLOOR,
+            false,
+            "/usr/local/bin/wm-plugin-host",
+        )
+        .expect("ABI 8 with fail-closed policy must succeed");
+        assert_eq!(manifests.len(), 12);
+
+        for m in &manifests {
+            assert_eq!(m.schema, SANDBOX_EXEC_SCHEMA);
+            assert_eq!(m.envelope.schema, SANDBOX_EXEC_SCHEMA);
+            assert_eq!(m.envelope.program, "/usr/local/bin/wm-plugin-host");
+            assert!(m.envelope.egress.is_empty());
+            assert!(!m.envelope.net, "pack {} must default net=false", m.pack_id);
+            assert_eq!(m.min_landlock_abi, 8);
+            assert_eq!(m.enforcement_mode, SandboxEnforcementMode::FailClosed);
+            assert!(!m.allow_best_effort_downgrade);
+            assert!(m.pr_set_no_new_privs);
+            assert!(m.close_range_cloexec);
+            assert!(m.seccomp_bpf.enabled);
+            assert!(m.seccomp_bpf.block_udp);
+            assert!(m.seccomp_bpf.block_raw_sockets);
+            assert!(m.seccomp_bpf.block_io_uring);
+            assert!(m.seccomp_bpf.block_ptrace);
+            for sc in ["io_uring_setup", "io_uring_enter", "io_uring_register", "ptrace"] {
+                assert!(
+                    m.seccomp_bpf.denied_syscalls.iter().any(|s| s == sc),
+                    "missing denied syscall {sc}"
+                );
+            }
+            assert!(m.bwrap_fallback.enabled);
+            assert!(m.bwrap_fallback.isolate_pathname_unix_sockets);
+            assert!(m.bwrap_fallback.unshare_user);
+            assert!(m.bwrap_fallback.unshare_pid);
+            assert!(m.bwrap_fallback.unshare_net);
+            assert!(m.bwrap_fallback.readonly_proc);
+
+            let json = Gen1Arsenal::canonical_manifest_json(m).expect("serialize manifest");
+            let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+            assert_eq!(parsed["schema"], "wm-sandbox-exec-v1");
+            assert!(parsed.get("disabledMcpjsonServers").is_some());
+
+            // Strict envelope roundtrip check.
+            let env_json = serde_json::to_string(&m.envelope).expect("serialize envelope");
+            let env_roundtrip: SandboxExecEnvelope =
+                serde_json::from_str(&env_json).expect("strict envelope roundtrip");
+            assert_eq!(env_roundtrip, m.envelope);
+        }
+    }
+
+    #[test]
+    fn fail_closed_abi_floor_rejects_below_8() {
+        for abi in 0..8 {
+            let err = Gen1Arsenal::export_all_sandbox_manifests_checked(abi, false, "/bin/true")
+                .expect_err("ABI below 8 must fail closed");
+            assert_eq!(
+                err,
+                SandboxPolicyError::AbiBelowFloor {
+                    required: 8,
+                    observed: abi,
+                }
+            );
+        }
+        assert!(
+            Gen1Arsenal::export_all_sandbox_manifests_checked(8, false, "/bin/true").is_ok()
+        );
+        assert!(
+            Gen1Arsenal::export_all_sandbox_manifests_checked(9, false, "/bin/true").is_ok()
+        );
+    }
+
+    #[test]
+    fn no_silent_best_effort_downgrade() {
+        let err = Gen1Arsenal::export_all_sandbox_manifests_checked(8, true, "/bin/true")
+            .expect_err("BestEffort downgrade must be rejected");
+        assert_eq!(err, SandboxPolicyError::BestEffortDowngradeForbidden);
+
+        let err_low = Gen1Arsenal::export_pack_manifest_checked(
+            "pack_violet_security",
+            5,
+            true,
+            "/bin/true",
+            vec![],
+        )
+        .expect_err("BestEffort downgrade at ABI 5 must be rejected");
+        assert_eq!(err_low, SandboxPolicyError::BestEffortDowngradeForbidden);
+
+        let bad_mode: Result<SandboxEnforcementMode, _> = serde_json::from_str("\"best_effort\"");
+        assert!(
+            bad_mode.is_err(),
+            "best_effort must not deserialize as a valid enforcement mode"
+        );
+    }
+
+    #[test]
+    fn canonical_output_is_deterministic_and_sorts_disabled_mcp_servers() {
+        let a = Gen1Arsenal::export_pack_manifest_checked(
+            "pack_violet_security",
+            8,
+            false,
+            "/bin/true",
+            vec!["z-decoy".into(), "a-decoy".into(), "z-decoy".into()],
+        )
+        .expect("export a");
+        let b = Gen1Arsenal::export_pack_manifest_checked(
+            "pack_violet_security",
+            8,
+            false,
+            "/bin/true",
+            vec!["a-decoy".into(), "z-decoy".into()],
+        )
+        .expect("export b");
+        assert_eq!(a.disabled_mcp_json_servers, vec!["a-decoy", "z-decoy"]);
+        assert_eq!(
+            Gen1Arsenal::canonical_manifest_json(&a).unwrap(),
+            Gen1Arsenal::canonical_manifest_json(&b).unwrap()
+        );
+    }
+}
