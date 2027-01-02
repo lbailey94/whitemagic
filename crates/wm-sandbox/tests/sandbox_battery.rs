@@ -178,6 +178,9 @@ fn test_default_cli_denies_tmp_write_without_explicit_rw() {
     if breached {
         let _ = fs::remove_file(&denied_tmp);
     }
-    assert!(!output.status.success(), "default CLI must deny /tmp write: {output:?}");
+    assert!(
+        !output.status.success(),
+        "default CLI must deny /tmp write: {output:?}"
+    );
     assert!(!breached, "canary written to /tmp under default sandbox");
 }

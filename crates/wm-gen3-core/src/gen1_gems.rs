@@ -945,7 +945,12 @@ mod tests {
             assert!(m.seccomp_bpf.block_raw_sockets);
             assert!(m.seccomp_bpf.block_io_uring);
             assert!(m.seccomp_bpf.block_ptrace);
-            for sc in ["io_uring_setup", "io_uring_enter", "io_uring_register", "ptrace"] {
+            for sc in [
+                "io_uring_setup",
+                "io_uring_enter",
+                "io_uring_register",
+                "ptrace",
+            ] {
                 assert!(
                     m.seccomp_bpf.denied_syscalls.iter().any(|s| s == sc),
                     "missing denied syscall {sc}"
@@ -984,12 +989,8 @@ mod tests {
                 }
             );
         }
-        assert!(
-            Gen1Arsenal::export_all_sandbox_manifests_checked(8, false, "/bin/true").is_ok()
-        );
-        assert!(
-            Gen1Arsenal::export_all_sandbox_manifests_checked(9, false, "/bin/true").is_ok()
-        );
+        assert!(Gen1Arsenal::export_all_sandbox_manifests_checked(8, false, "/bin/true").is_ok());
+        assert!(Gen1Arsenal::export_all_sandbox_manifests_checked(9, false, "/bin/true").is_ok());
     }
 
     #[test]

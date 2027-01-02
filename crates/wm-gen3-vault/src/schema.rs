@@ -148,13 +148,15 @@ pub fn open_domain_vault_db<P: AsRef<Path>>(
     open_encrypted_vault_db(path, dek)
 }
 
+type DomainConnMap = HashMap<(VaultDomain, PathBuf), Arc<Mutex<Connection>>>;
+
 /// Persistent singleton/pool-safe registry of domain-scoped SQLCipher connections.
 ///
 /// Reuses one opened connection per `(VaultDomain, path)` so SQLCipher key derivation
 /// is never re-executed per query, and checkpoints/truncates WAL on domain purge/eviction.
 #[derive(Default)]
 pub struct DomainVaultPool {
-    conns: Mutex<HashMap<(VaultDomain, PathBuf), Arc<Mutex<Connection>>>>,
+    conns: Mutex<DomainConnMap>,
 }
 
 impl DomainVaultPool {
