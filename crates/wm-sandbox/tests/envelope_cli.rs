@@ -127,7 +127,18 @@ fn cli_preserves_literal_arguments_and_valid_optional_fields() {
     }
     let marker = scratch.0.join("valid-legacy-envelope");
     let request = serde_json::json!({"program":"/usr/bin/touch", "args":[marker]});
+    // Without explicit rw/workspace, /tmp writes are denied by default.
+    let denied = binary()
+        .args(["--exec", &request.to_string()])
+        .output()
+        .unwrap();
+    assert!(!denied.status.success(), "expected /tmp deny: {denied:?}");
+    assert!(!marker.exists());
+
+    // With explicit --rw, the legacy envelope succeeds in its granted directory.
     let output = binary()
+        .arg("--rw")
+        .arg(&scratch.0)
         .args(["--exec", &request.to_string()])
         .output()
         .unwrap();

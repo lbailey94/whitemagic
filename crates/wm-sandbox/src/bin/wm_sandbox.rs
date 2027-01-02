@@ -85,7 +85,7 @@ OPTIONS:
     --ro <paths>        Colon-delimited paths granted Read-Only access
                         Default: /usr:/lib:/lib64:/bin:/sbin:/etc:/proc:/dev/urandom:/dev/null:/dev/zero
     --rw <paths>        Colon-delimited paths granted Read-Write access
-                        Default: /tmp:.
+                        Default: (none; /tmp is NOT implicitly writable)
     --net               Allow outbound/inbound TCP networking (default: Zero Egress)
     --no-ipc-scope      Disable abstract unix socket and signal isolation
     --mem <MB>          Memory limit via cgroup v2 (e.g. 512M)
@@ -237,8 +237,8 @@ mod tests {
                 let workspace = PathBuf::from("/tmp/workspace with spaces");
                 assert_eq!(builder.rw_paths.contains(&workspace), rw);
                 assert_eq!(builder.ro_paths.contains(&workspace), !rw);
-                // Envelope workspace access adds to the runner's default paths.
-                assert!(builder.rw_paths.contains(&PathBuf::from("/tmp")));
+                // No implicit /tmp RW grant by default.
+                assert!(!builder.rw_paths.contains(&PathBuf::from("/tmp")));
             }
         }
     }

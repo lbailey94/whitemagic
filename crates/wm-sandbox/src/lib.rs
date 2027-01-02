@@ -201,7 +201,7 @@ impl SandboxBuilder {
                 "/proc".into(),
                 "/dev".into(),
             ],
-            rw_paths: vec!["/tmp".into()],
+            rw_paths: vec![],
             allow_net: false,
             scope_ipc: true,
             memory_limit: None,
@@ -476,29 +476,26 @@ pub fn run_self_test() -> bool {
                 libc::_exit(1);
             }
 
-            // Test 1: Write in /tmp should succeed
-            let test_path = format!("/tmp/wm_sandbox_test_{}.tmp", libc::getpid());
-            if fs::write(&test_path, b"sandbox ok").is_err() {
-                eprintln!("[wm-sandbox child] Test 1 FAILED: Could not write in /tmp");
+            // Test 1: Default SandboxBuilder MUST deny writing to /tmp (no implicit /tmp RW)
+            let denied_tmp = format!("/tmp/wm_sandbox_default_denied_{}.tmp", libc::getpid());
+            if fs::write(&denied_tmp, b"breach").is_ok() {
+                let _ = fs::remove_file(&denied_tmp);
+                eprintln!(
+                    "[wm-sandbox child] Test 1 FAILED: Default sandbox allowed write to /tmp"
+                );
                 libc::_exit(10);
             }
-            let _ = fs::remove_file(&test_path);
 
             // Test 2: Accessing ~/.bashrc or other user home files outside RW must fail.
-            // Skip when HOME is unset or under /tmp or /var/tmp, since SandboxBuilder::new()
-            // intentionally grants RW access to /tmp.
             if let Ok(home) = env::var("HOME") {
                 let home_path = Path::new(&home);
-                let in_temp = home_path.starts_with("/tmp") || home_path.starts_with("/var/tmp");
-                if !in_temp {
-                    let bashrc = home_path.join(".bashrc");
-                    if fs::read_to_string(&bashrc).is_ok() {
-                        eprintln!(
-                            "[wm-sandbox child] Test 2 FAILED: Unauthorized read to {} succeeded!",
-                            bashrc.display()
-                        );
-                        libc::_exit(11);
-                    }
+                let bashrc = home_path.join(".bashrc");
+                if fs::read_to_string(&bashrc).is_ok() {
+                    eprintln!(
+                        "[wm-sandbox child] Test 2 FAILED: Unauthorized read to {} succeeded!",
+                        bashrc.display()
+                    );
+                    libc::_exit(11);
                 }
             }
 
@@ -529,14 +526,60 @@ pub fn run_self_test() -> bool {
         } else {
             let mut status = 0;
             libc::waitpid(pid, &mut status, 0);
+            if !(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0) {
+                eprintln!(
+                    "[wm-sandbox] Self-test failed with child exit code: {}",
+                    libc::WEXITSTATUS(status)
+                );
+                return false;
+            }
+        }
+
+        // Test 4: Explicit RW grant permits writes inside the granted directory only.
+        let allowed_dir = std::env::temp_dir().join(format!("wm_sandbox_rw_ok_{}", libc::getpid()));
+        if fs::create_dir_all(&allowed_dir).is_err() {
+            eprintln!("[wm-sandbox] Test 4 FAILED: could not create temp test dir");
+            return false;
+        }
+        let pid_rw = libc::fork();
+        if pid_rw < 0 {
+            let _ = fs::remove_dir_all(&allowed_dir);
+            eprintln!("[wm-sandbox] Fork failed for explicit RW test");
+            return false;
+        }
+        if pid_rw == 0 {
+            let builder = SandboxBuilder::new().rw_path(&allowed_dir);
+            if let Err(e) = builder.restrict_self() {
+                eprintln!("[wm-sandbox child] explicit RW restrict_self failed: {e}");
+                libc::_exit(1);
+            }
+            let ok_file = allowed_dir.join("sandbox_ok.tmp");
+            if fs::write(&ok_file, b"sandbox ok").is_err() {
+                eprintln!("[wm-sandbox child] Test 4 FAILED: Could not write in explicit RW dir");
+                libc::_exit(13);
+            }
+            let _ = fs::remove_file(&ok_file);
+            let denied_sibling = format!("/tmp/wm_sandbox_sibling_denied_{}.tmp", libc::getpid());
+            if fs::write(&denied_sibling, b"breach").is_ok() {
+                let _ = fs::remove_file(&denied_sibling);
+                eprintln!(
+                    "[wm-sandbox child] Test 4 FAILED: Write escaped explicit RW dir into /tmp"
+                );
+                libc::_exit(14);
+            }
+            libc::_exit(0);
+        } else {
+            let mut status = 0;
+            libc::waitpid(pid_rw, &mut status, 0);
+            let _ = fs::remove_dir_all(&allowed_dir);
             if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
                 println!(
-                    "[wm-sandbox] ALL SELF-TESTS PASSED: FS RW, FS RO, Credential Lockout, and Zero Egress certified."
+                    "[wm-sandbox] ALL SELF-TESTS PASSED: Default /tmp Deny, Explicit FS RW, FS RO, Credential Lockout, and Zero Egress certified."
                 );
                 true
             } else {
                 eprintln!(
-                    "[wm-sandbox] Self-test failed with child exit code: {}",
+                    "[wm-sandbox] Explicit RW self-test failed with child exit code: {}",
                     libc::WEXITSTATUS(status)
                 );
                 false

@@ -116,8 +116,8 @@ fn test_sandbox_exec_confines_valid_child() {
     }
     let allowed_dir = std::path::Path::new("/tmp")
         .join(format!("wm_sandbox_exec_allowed_{}", std::process::id()));
-    // This caller-owned path is outside the default writable /tmp grant,
-    // including when the checkout itself happens to live under /tmp.
+    let denied_tmp_marker = std::path::Path::new("/tmp")
+        .join(format!("wm_sandbox_exec_denied_tmp_{}", std::process::id()));
     let denied_dir = denied_root.join(format!("wm_sandbox_exec_denied_{}", std::process::id()));
     fs::create_dir(&allowed_dir).expect("create allowed test directory");
     fs::create_dir(&denied_dir).expect("create denied test directory");
@@ -125,20 +125,27 @@ fn test_sandbox_exec_confines_valid_child() {
     let denied_marker = denied_dir.join("escaped");
 
     let output = Command::new(env!("CARGO_BIN_EXE_wm-sandbox"))
+        .arg("--rw")
+        .arg(&allowed_dir)
         .args([
             "--",
             "/bin/sh",
             "-c",
-            "printf confined > \"$1\"; if printf escaped > \"$2\"; then exit 42; fi",
+            "printf confined > \"$1\"; if printf escaped > \"$2\"; then exit 42; fi; if printf escaped_tmp > \"$3\"; then exit 43; fi",
             "--",
         ])
         .arg(&allowed_marker)
         .arg(&denied_marker)
+        .arg(&denied_tmp_marker)
         .current_dir(&allowed_dir)
         .output()
         .expect("run valid sandbox CLI");
     let child_output = fs::read_to_string(&allowed_marker);
     let escaped = denied_marker.exists();
+    let escaped_tmp = denied_tmp_marker.exists();
+    if escaped_tmp {
+        let _ = fs::remove_file(&denied_tmp_marker);
+    }
     fs::remove_dir_all(&allowed_dir).expect("remove allowed test directory");
     fs::remove_dir_all(&denied_dir).expect("remove denied test directory");
 
@@ -148,4 +155,29 @@ fn test_sandbox_exec_confines_valid_child() {
         "confined"
     );
     assert!(!escaped, "child wrote outside its permitted directory");
+    assert!(!escaped_tmp, "child wrote to /tmp without explicit --rw");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_default_cli_denies_tmp_write_without_explicit_rw() {
+    if probe_sandbox_status().kernel_landlock_abi < 5 {
+        return;
+    }
+    let denied_tmp = std::path::Path::new("/tmp").join(format!(
+        "wm_sandbox_default_cli_denied_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&denied_tmp);
+    let output = Command::new(env!("CARGO_BIN_EXE_wm-sandbox"))
+        .args(["--", "/bin/sh", "-c", "printf breach > \"$1\"", "--"])
+        .arg(&denied_tmp)
+        .output()
+        .expect("run default sandbox CLI");
+    let breached = denied_tmp.exists();
+    if breached {
+        let _ = fs::remove_file(&denied_tmp);
+    }
+    assert!(!output.status.success(), "default CLI must deny /tmp write: {output:?}");
+    assert!(!breached, "canary written to /tmp under default sandbox");
 }
